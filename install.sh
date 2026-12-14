@@ -15,7 +15,7 @@
 #
 # Opsi:
 #   --uninstall   hapus instalasi di BUILDER_DIR
-#   --force       timpa direktori tujuan walau bukan clone repo ini
+#   --force       timpa direktori tujuan walau bukan clone repo ini, dan lewati penjaga instalasi ganda
 #   -h, --help    tampilkan bantuan ini
 set -eu
 
@@ -62,6 +62,19 @@ if [ "$UNINSTALL" = 1 ]; then
     say "Tidak ada instalasi builder di $DEST — tidak ada yang dihapus."
   fi
   exit 0
+fi
+
+
+# --- penjaga instalasi ganda --------------------------------------------------
+# Installer memasang ke direktori plugins yang otomatis ditemukan; bila
+# plugin yang sama juga terdaftar lewat entri config, hook-nya jalan dobel.
+if [ "$FORCE" != 1 ]; then
+  for cfg in "$CONFIG_HOME/opencode/opencode.json" "$CONFIG_HOME/opencode/opencode.jsonc"; do
+    [ -f "$cfg" ] || continue
+    if grep -Eq "\"(/[^\"]*/)?builder\"|\"opencode-builder\"|\"$DEST\"" "$cfg"; then
+      die "plugin ini sudah terdaftar di $cfg — installer di $DEST akan membuat registrasi ganda (hook dobel). Hapus entri config itu dulu bila mau pindah ke installer, atau update clone yang sudah ada dengan git pull. Pakai --force hanya bila kamu yakin tidak akan dobel."
+    fi
+  done
 fi
 
 # --- install / update --------------------------------------------------------
