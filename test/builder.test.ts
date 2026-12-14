@@ -1975,6 +1975,15 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.match(parsed.rows[0].benchmark, /BenchmarkRingkas/)
     assert.ok(parsed.rows[0].ns_per_op > 0)
     assert.equal(parsed.summary.benchmarks, 1)
+
+    // pkg berawalan "-" tidak boleh menyusup jadi flag go test (-exec).
+    const pwn = path.join(root, "pwned")
+    const injected = await call("builder_bench", { pkg: `-exec=touch${pwn}` })
+    assert.equal(injected.parsed.ok, false)
+    assert.match(injected.parsed.error, /tidak valid/)
+    assert.ok(!fs.existsSync(pwn))
+    const traversal = await call("builder_bench", { pkg: "../..." })
+    assert.equal(traversal.parsed.ok, false)
   })
 
   test("sandboxFiles di luar proyek ditolak sebelum sesi dibuat", async () => {

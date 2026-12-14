@@ -1629,8 +1629,18 @@ function buildTools(state: State) {
   const benchTool = async (input: any, ctx: any) => {
     const pattern = typeof input?.pattern === "string" && input.pattern.trim() ? input.pattern.trim() : "."
     const pkg = typeof input?.pkg === "string" && input.pkg.trim() ? input.pkg.trim() : "./..."
-    if (pattern.length > 200 || /\s/.test(pattern) || pkg.length > 200 || /\s/.test(pkg)) {
-      return jsonResult({ ok: false, rows: [], error: "pattern/pkg tidak valid (maks. 200 karakter, tanpa spasi)" })
+    // pkg harus pola paket Go murni — nilai berawalan "-" ditolak
+    // supaya tidak bisa menyusup sebagai flag go test tambahan
+    // (mis. -exec) yang mengeksekusi perintah lain.
+    const pkgValid =
+      (/^\.{1,2}\/[A-Za-z0-9_.\/-]*$/.test(pkg) || /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(pkg)) &&
+      !pkg.split("/").includes("..")
+    if (pattern.length > 200 || /\s/.test(pattern) || pattern.startsWith("-") || !pkgValid) {
+      return jsonResult({
+        ok: false,
+        rows: [],
+        error: "pattern/pkg tidak valid (pattern maks. 200 karakter tanpa spasi dan tidak diawali '-'; pkg harus pola paket Go seperti ./... atau ./cmd/app)",
+      })
     }
     const count = clampInt(input?.count, 1, 1, 10) ?? 1
     const timeoutMs = clampInt(input?.timeoutMs, 180000, 10000, 600000) ?? 180000
