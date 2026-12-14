@@ -1151,14 +1151,22 @@ describe("audit fixes: paths/errors/syntax/preview/screenshot/clean", () => {
       fs.chmodSync(path.join(dir, "aapt2"), 0o755)
     }
     const prevHome = process.env.ANDROID_HOME
+    const prevSdkRoot = process.env.ANDROID_SDK_ROOT
+    const prevHomeDir = process.env.HOME
     const prevPath = process.env.PATH
     process.env.ANDROID_HOME = sdk
+    process.env.ANDROID_SDK_ROOT = tempRoot() // isolasi dari SDK bawaan runner CI
+    process.env.HOME = tempRoot()
     process.env.PATH = tempRoot() // tanpa aapt2 di PATH
     try {
       assert.equal(findAndroidTool(), path.join(sdk, "build-tools", "35.0.0", "aapt2"))
     } finally {
       if (prevHome === undefined) delete process.env.ANDROID_HOME
       else process.env.ANDROID_HOME = prevHome
+      if (prevSdkRoot === undefined) delete process.env.ANDROID_SDK_ROOT
+      else process.env.ANDROID_SDK_ROOT = prevSdkRoot
+      if (prevHomeDir === undefined) delete process.env.HOME
+      else process.env.HOME = prevHomeDir
       process.env.PATH = prevPath
     }
   })
