@@ -2,6 +2,11 @@
 
 [![CI](https://github.com/MinatoAka/builder/actions/workflows/ci.yml/badge.svg)](https://github.com/MinatoAka/builder/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/MinatoAka/builder)](LICENSE)
+[![Version](https://img.shields.io/badge/dynamic/json?label=version&prefix=v&query=%24.version&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Fbuilder%2Fmain%2Fpackage.json)](package.json)
+[![OpenCode Plugin](https://img.shields.io/badge/OpenCode-plugin%20server-blueviolet)](https://opencode.ai/docs/build/plugins)
+[![Node.js](https://img.shields.io/badge/dynamic/json?label=node&color=brightgreen&query=%24.engines.node&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Fbuilder%2Fmain%2Fpackage.json)](package.json)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
+[![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
 
 Plugin server OpenCode (V2) berisi empat tool khusus builder UI/painter:
 tulis file dengan validasi, cek/start preview, screenshot yang benar-benar
