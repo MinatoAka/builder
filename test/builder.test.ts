@@ -22,7 +22,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -292,7 +292,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("dua puluh lima tool terdaftar dengan nama builder_*", async () => {
+  test("dua puluh delapan tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -306,6 +306,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_audit_performance",
         "builder_audit_secrets",
         "builder_audit_web_security",
+        "builder_bench",
         "builder_build_apk",
         "builder_build_web",
         "builder_check_painter",
@@ -321,6 +322,8 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_gradient",
         "builder_tui_keys",
         "builder_tui_render",
+        "builder_tui_screenshot",
+        "builder_tui_theme_audit",
         "builder_write_file",
       ],
     )
@@ -1819,6 +1822,159 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     } finally {
       cleanup()
     }
+  })
+
+  test("auditTuiTheme: kontras pass/fail, ujung gradien terburuk, colorblind up/down", () => {
+    assert.ok(contrastRatioHex("#ffffff", "#000000") > 20)
+    const good = auditTuiTheme("bagus", {
+      background: "#000000",
+      text: "#ffffff",
+      up: "#22c55e",
+      down: "#ef4444",
+      warn: "#f59e0b",
+    })
+    assert.equal(good.pairs.find((p) => p.role === "text")?.verdict, "pass")
+    assert.notEqual(good.colorblind.deuteranopia.verdict, "fail")
+    const bad = auditTuiTheme("buruk", { background: "#888888", text: "#777777", muted: "#999999" })
+    assert.equal(bad.pairs.find((p) => p.role === "text")?.verdict, "fail")
+    assert.equal(bad.verdict, "fail")
+    // Gradien dinilai dari ujung terburuknya.
+    const grad = auditTuiTheme("gradasi", { background: "#000000", text: ["#ffffff", "#222222"] })
+    const textPair = grad.pairs.find((p) => p.role === "text")
+    assert.equal(textPair?.verdict, "fail")
+    assert.ok((textPair?.endpoints?.length ?? 0) >= 2)
+    // Tanpa background eksplisit: asumsi dinyatakan.
+    const assumed = auditTuiTheme("polos", { text: "#ffffff" })
+    assert.match(assumed.assumption ?? "", /asumsi/)
+  })
+
+  test("builder_tui_theme_audit tool: inline themes + palette tunggal", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_tui_theme_audit", {
+      themes: {
+        aurora: { background: "#0b1020", text: "#e6edf3", accent: "#03a5fc", up: "#00ffa3", down: "#ff5e62" },
+        pucat: { background: "#8a8a8a", text: "#7a7a7a" },
+      },
+    })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.equal(parsed.themes.length, 2)
+    assert.equal(parsed.themes[0].theme, "aurora")
+    assert.equal(parsed.themes[1].verdict, "fail")
+    const bad = await call("builder_tui_theme_audit", { palette: { text: "bukan-warna" }, defaultBackground: "#000000" })
+    assert.equal(bad.parsed.ok, false)
+  })
+
+  test("builder_tui_screenshot dari teks ANSI (atau jujur tanpa browser)", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_tui_screenshot", {
+      screen: "\u001b[38;2;255;153;102mGradien\u001b[0m polos",
+      outFile: "shots/tui.png",
+    })
+    if (!parsed.ok) {
+      assert.match(parsed.error, /browser|chromium/i)
+      return
+    }
+    const bytes = fs.readFileSync(path.join(root, "shots/tui.png"))
+    assert.equal(bytes.subarray(0, 4).toString("hex"), "89504e47") // PNG signature
+  })
+
+  test("sandbox tanpa command: biner dist/ dipakai + env deterministik diteruskan", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ theme: "dark" }) + "\n")
+    const binPath = path.join(root, "dist/app")
+    fs.writeFileSync(
+      binPath,
+      '#!/bin/sh\nprintf "BINRUN NO_COLOR=%s TERM=%s\\n" "$NO_COLOR" "$TERM"\nprintf \'{"theme":"ocean"}\\n\' > config.json\nsleep 30\n',
+    )
+    fs.chmodSync(binPath, 0o755)
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", {
+        cols: 60,
+        rows: 10,
+        waitMs: 4000,
+        sandbox: true,
+        env: { NO_COLOR: "1", TERM: "xterm-256color" },
+        stop: true,
+      })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      assert.match(cap.screen, /BINRUN NO_COLOR=1/)
+      assert.ok(cap.sandbox_changed_files.some((f: string) => f.includes("config.json")))
+      assert.equal(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")).theme, "dark")
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("resize di tengah sesi: aplikasi menerima ukuran baru tanpa sesi baru", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "size.py")
+    fs.writeFileSync(
+      script,
+      [
+        "import os, time, sys",
+        "while True:",
+        "    sz = os.get_terminal_size()",
+        "    sys.stdout.write(f'SIZE {sz.columns}x{sz.lines}\\r\\n')",
+        "    sys.stdout.flush()",
+        "    time.sleep(0.3)",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["python3", script], cols: 40, rows: 10, waitMs: 4000, waitFor: "SIZE 40x10" })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      const { parsed: after } = await call("builder_tui_keys", {
+        session: cap.session,
+        resize: { cols: 25, rows: 12 },
+        waitMs: 4000,
+        waitFor: "SIZE 25x12",
+        stop: true,
+      })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.equal(after.condition_met, true)
+      assert.equal(after.cols, 25)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("builder_bench merangkum ns/op dari go test -bench (atau jujur tanpa Go)", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/bench\n\ngo 1.22\n")
+    fs.writeFileSync(
+      path.join(root, "x_test.go"),
+      [
+        "package x",
+        "",
+        'import "testing"',
+        "",
+        "func toy(n int) int { s := 0; for i := 0; i < n; i++ { s += i }; return s }",
+        "",
+        "func BenchmarkRingkas(b *testing.B) {",
+        "\tfor i := 0; i < b.N; i++ { _ = toy(100) }",
+        "}",
+        "",
+      ].join("\n"),
+    )
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_bench", { pattern: "Ringkas" })
+    if (!parsed.ok && /go tidak bisa dijalankan/.test(parsed.error ?? "")) return
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.equal(parsed.rows.length, 1)
+    assert.match(parsed.rows[0].benchmark, /BenchmarkRingkas/)
+    assert.ok(parsed.rows[0].ns_per_op > 0)
+    assert.equal(parsed.summary.benchmarks, 1)
   })
 
   test("sandboxFiles di luar proyek ditolak sebelum sesi dibuat", async () => {

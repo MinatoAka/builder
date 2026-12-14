@@ -703,6 +703,45 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   Catatan snippet Go: interpolasi bekerja per **rune** (bukan
   grapheme cluster), dan parser warnanya hanya format hex
   `#rrggbb`/`#rgb`.
+- **`builder_tui_screenshot`** `{session? | screen?, outFile?, title?, width?, height?, compare?}` →
+  `{ok, file, width, height, cols, lines, ...}` — satu panggilan
+  menghasilkan **PNG sungguhan** dari sesi live (dengan warnanya)
+  atau teks ANSI, dirender lewat halaman yang sama dengan
+  `tui_render` dan browser headless yang sama dengan
+  `builder_screenshot` — tanpa rantai render→tulis→preview manual.
+  `outFile` harus di dalam proyek (default: direktori temp).
+  `compare: true` pada sesi melaporkan `previous_file`,
+  `changed_lines`, dan `changed_cells` terhadap screenshot sesi itu
+  sebelumnya (visual diff sederhana).
+- **`builder_tui_theme_audit`** `{themes? | palette?+name?, themesFile?, defaultBackground?}` →
+  `{ok, thresholds, themes[]}` — menghitung rasio kontras WCAG
+  (pass ≥ 4,5 / warn ≥ 3,0) untuk role semantik (`text`, `accent`,
+  `muted`, `up`, `down`, `warn` terhadap `background`;
+  `status_hint` terhadap `status_bg` bila ada). Warna gradien
+  (array hex) dinilai dari ujung terburuknya. Tema tanpa background
+  eksplisit memakai `defaultBackground` dan asumsinya dinyatakan
+  per tema. Sekalian simulasi **protanopia/deuteranopia** untuk
+  pasangan Up/Down/Warn: apakah ketiganya masih terbedakan bukan
+  hanya oleh hue. Palet bisa inline, tunggal (`palette`), atau
+  file JSON project (`themesFile`, isi `{themes:{...}}` atau map
+  nama→palet langsung).
+- **`builder_bench`** `{pattern?, pkg?, count?, timeoutMs?}` →
+  `{ok, rows, summary}` — menjalankan `go test -bench` terdaftar
+  dan merangkumnya ringkas: iterations, ns/op, B/op, allocs/op per
+  benchmark terurut tercepat, plus fastest/slowest. Untuk profil
+  frame TUI (mis. redraw per frame animasi) tanpa membaca log
+  mentah panjang.
+- **Env deterministik & resize**: `tui_capture` menerima `env`
+  (objek `{KEY:"value"}`) yang diteruskan ke proses pane — mis.
+  `{"NO_COLOR":"1"}` atau `{"TERM":"xterm-256color","COLORTERM":""}`
+  untuk memaksa/menguji profil warna secara bisa-diulang. Di mode
+  sandbox tanpa `command` eksplisit, capture memakai biner package
+  terakhir di `dist/`/`build/`/`out/` bila ada; untuk proyek Go
+  tanpa biner, builder men-build sekali ke sandbox lalu memakainya
+  (tidak ada lagi sesi mati karena path relatif modul). Resize
+  sesi berjalan tersedia lewat `tui_keys` (`resize:{cols,rows}`,
+  aplikasi menerima ukuran baru via SIGWINCH) dan lewat capture
+  lanjutan dengan `cols`/`rows` eksplisit.
 
 Prasyarat: binary `tmux` di PATH (`apt install tmux`; di Termux
 `pkg install tmux`). Hanya sesi yang dibuat tool ini yang bisa

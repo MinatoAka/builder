@@ -182,6 +182,7 @@ function gradientStops(opts: GradientOptions): RgbColor[] {
 }
 
 function colorAtStops(stops: RgbColor[], t: number): RgbColor {
+  if (stops.length === 1) return stops[0]
   const clamped = Math.min(1, Math.max(0, t))
   const pos = clamped * (stops.length - 1)
   const idx = Math.min(stops.length - 2, Math.floor(pos))
@@ -679,6 +680,7 @@ export async function startTuiSession(opts: {
   command: string[]
   cols: number
   rows: number
+  env?: Record<string, string>
   signal?: AbortSignal
 }): Promise<{ ok: true; session: string } | { ok: false; error: string }> {
   if (!findTmux()) {
@@ -698,6 +700,7 @@ export async function startTuiSession(opts: {
     opts.root,
     "-e",
     "TERM=xterm-256color",
+    ...(opts.env ? Object.entries(opts.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]) : []),
     "--",
     ...opts.command,
   ]
@@ -840,4 +843,201 @@ export async function sendTuiMouse(
 export async function killTuiSession(session: string, root: string): Promise<void> {
   if (!findTmux()) return
   await tmux(["kill-session", "-t", session], root)
+}
+
+/** Ubah ukuran window sesi berjalan (aplikasi menerima SIGWINCH). */
+export async function resizeTuiSession(
+  session: string,
+  cols: number,
+  rows: number,
+  root: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const opt = await tmux(["set-option", "-t", session, "window-size", "manual"], root, signal)
+  if (opt.code !== 0 || opt.spawnError) return false
+  const r = await tmux(["resize-window", "-t", session, "-x", String(cols), "-y", String(rows)], root, signal)
+  return r.code === 0 && !r.spawnError
+}
+
+// --- Audit kontras + colorblind palet tema ----------------------------------
+
+export function relativeLuminance(c: RgbColor): number {
+  const lin = (v: number): number => {
+    const s = v / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/** Rasio kontras WCAG antara dua warna hex/rgb() (1..21). */
+export function contrastRatioHex(a: string, b: string): number {
+  const la = relativeLuminance(parseHexColor(a))
+  const lb = relativeLuminance(parseHexColor(b))
+  const [hi, lo] = la >= lb ? [la, lb] : [lb, la]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+export type ColorblindKind = "protanopia" | "deuteranopia"
+
+const COLORBLIND_MATRICES: Record<ColorblindKind, number[][]> = {
+  // Machado et al. (2009), severitas penuh.
+  protanopia: [
+    [0.567, 0.433, 0],
+    [0.558, 0.442, 0],
+    [0, 0.242, 0.758],
+  ],
+  deuteranopia: [
+    [0.625, 0.375, 0],
+    [0.7, 0.3, 0],
+    [0, 0.3, 0.7],
+  ],
+}
+
+/** Simulasi persepsi warna untuk protanopia/deuteranopia. */
+export function simulateColorblind(c: RgbColor, kind: ColorblindKind): RgbColor {
+  const m = COLORBLIND_MATRICES[kind]
+  const clamp255 = (v: number): number => Math.min(255, Math.max(0, Math.round(v)))
+  return {
+    r: clamp255(m[0][0] * c.r + m[0][1] * c.g + m[0][2] * c.b),
+    g: clamp255(m[1][0] * c.r + m[1][1] * c.g + m[1][2] * c.b),
+    b: clamp255(m[2][0] * c.r + m[2][1] * c.g + m[2][2] * c.b),
+  }
+}
+
+export type ThemeVerdict = "pass" | "warn" | "fail"
+
+export interface TuiThemePairAudit {
+  role: string
+  against: string
+  ratio: number
+  verdict: ThemeVerdict
+  endpoints?: number[]
+}
+
+export interface TuiThemeColorblindPair {
+  pair: string
+  distance: number
+  verdict: ThemeVerdict
+}
+
+export interface TuiThemeAuditResult {
+  theme: string
+  background: string
+  assumption?: string
+  pairs: TuiThemePairAudit[]
+  colorblind: Record<ColorblindKind, { pairs: TuiThemeColorblindPair[]; verdict: ThemeVerdict }>
+  verdict: ThemeVerdict
+}
+
+const THEME_BG_ROLES = ["text", "accent", "muted", "up", "down", "warn"] as const
+const verdictOf = (ratio: number): ThemeVerdict => (ratio >= 4.5 ? "pass" : ratio >= 3 ? "warn" : "fail")
+const worstOf = (verdicts: ThemeVerdict[]): ThemeVerdict =>
+  verdicts.includes("fail") ? "fail" : verdicts.includes("warn") ? "warn" : "pass"
+const hexOf = (c: RgbColor): string =>
+  `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, "0")).join("")}`
+
+/**
+ * Audit satu palet tema TUI: rasio kontras WCAG tiap role semantik
+ * terhadap background-nya (status_hint terhadap status_bg bila ada),
+ * warna gradien dinilai dari ujung terburuknya, plus keterbedaan
+ * pasangan Up/Down/Warn di bawah simulasi protanopia/deuteranopia.
+ * Palette: Record role -> hex string atau array hex (gradien).
+ * Threshold dinyatakan eksplisit: pass >= 4.5, warn >= 3.0.
+ */
+export function auditTuiTheme(
+  themeName: string,
+  palette: Record<string, string | string[] | undefined>,
+  opts: { defaultBackground?: string } = {},
+): TuiThemeAuditResult {
+  const get = (role: string): string[] | undefined => {
+    const v = palette[role]
+    if (typeof v === "string" && v.trim()) return [v.trim()]
+    if (Array.isArray(v) && v.length && v.every((x) => typeof x === "string" && x.trim())) return v.map((x) => x.trim())
+    return undefined
+  }
+  const bgRaw = get("background")
+  const bgColors = (bgRaw ?? [opts.defaultBackground?.trim() || "#000000"]).map((s) => parseHexColor(s))
+  const assumption = bgRaw
+    ? undefined
+    : `background tidak dinyatakan tema; memakai asumsi ${opts.defaultBackground?.trim() || "#000000"}`
+
+  const pairs: TuiThemePairAudit[] = []
+  const ratioAgainst = (fgList: string[], bgList: RgbColor[]): { ratio: number; endpoints?: number[] } => {
+    const ratios: number[] = []
+    for (const fg of fgList) {
+      const fgc = parseHexColor(fg)
+      for (const bgc of bgList) {
+        const lf = relativeLuminance(fgc)
+        const lb = relativeLuminance(bgc)
+        const [hi, lo] = lf >= lb ? [lf, lb] : [lb, lf]
+        ratios.push((hi + 0.05) / (lo + 0.05))
+      }
+    }
+    const min = Math.min(...ratios)
+    return fgList.length > 1 || bgList.length > 1 ? { ratio: min, endpoints: ratios } : { ratio: min }
+  }
+  for (const role of THEME_BG_ROLES) {
+    const fg = get(role)
+    if (!fg) continue
+    const r = ratioAgainst(fg, bgColors)
+    pairs.push({
+      role,
+      against: "background",
+      ratio: Math.round(r.ratio * 100) / 100,
+      verdict: verdictOf(r.ratio),
+      ...(r.endpoints ? { endpoints: r.endpoints.map((x) => Math.round(x * 100) / 100) } : {}),
+    })
+  }
+  const hint = get("status_hint")
+  if (hint) {
+    const statusBg = get("status_bg") ?? bgRaw ?? [opts.defaultBackground?.trim() || "#000000"]
+    const r = ratioAgainst(hint, statusBg.map((s) => parseHexColor(s)))
+    pairs.push({
+      role: "status_hint",
+      against: palette.status_bg ? "status_bg" : "background",
+      ratio: Math.round(r.ratio * 100) / 100,
+      verdict: verdictOf(r.ratio),
+      ...(r.endpoints ? { endpoints: r.endpoints.map((x) => Math.round(x * 100) / 100) } : {}),
+    })
+  }
+
+  const midpoint = (role: string): RgbColor | undefined => {
+    const list = get(role)
+    if (!list) return undefined
+    const colors = list.map(parseHexColor)
+    return colorAtStops(colors, 0.5)
+  }
+  const colorblind = {} as TuiThemeAuditResult["colorblind"]
+  for (const kind of ["protanopia", "deuteranopia"] as ColorblindKind[]) {
+    const cbPairs: TuiThemeColorblindPair[] = []
+    const semantic = (["up", "down", "warn"] as const)
+      .map((role) => ({ role, c: midpoint(role) }))
+      .filter((x): x is { role: "up" | "down" | "warn"; c: RgbColor } => x.c !== undefined)
+    for (let i = 0; i < semantic.length; i++) {
+      for (let j = i + 1; j < semantic.length; j++) {
+        const a = simulateColorblind(semantic[i].c, kind)
+        const b = simulateColorblind(semantic[j].c, kind)
+        const dist = Math.sqrt((a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2) / Math.sqrt(3 * 255 * 255)
+        cbPairs.push({
+          pair: `${semantic[i].role}_vs_${semantic[j].role}`,
+          distance: Math.round(dist * 1000) / 1000,
+          verdict: dist >= 0.18 ? "pass" : dist >= 0.1 ? "warn" : "fail",
+        })
+      }
+    }
+    colorblind[kind] = { pairs: cbPairs, verdict: cbPairs.length ? worstOf(cbPairs.map((p) => p.verdict)) : "pass" }
+  }
+
+  return {
+    theme: themeName,
+    background: hexOf(bgColors[0]),
+    ...(assumption ? { assumption } : {}),
+    pairs,
+    colorblind,
+    verdict: worstOf([
+      ...pairs.map((p) => p.verdict),
+      colorblind.protanopia.verdict,
+      colorblind.deuteranopia.verdict,
+    ]),
+  }
 }

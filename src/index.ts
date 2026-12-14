@@ -21,12 +21,15 @@ import { listProjectFiles } from "./files.ts"
 import {
   ansiColorStats,
   auditTuiText,
+  auditTuiTheme,
+  displayWidth,
   captureTuiSession,
   GRADIENT_PRESETS,
   gradientGoSnippet,
   gradientText,
   killTuiSession,
   renderTuiHtml,
+  resizeTuiSession,
   sendTuiKeys,
   sendTuiMouse,
   startTuiSession,
@@ -75,6 +78,9 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_tui_audit",
   "builder_tui_render",
   "builder_tui_gradient",
+  "builder_tui_screenshot",
+  "builder_tui_theme_audit",
+  "builder_bench",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -187,6 +193,8 @@ interface State {
       sandbox?: { dir: string; hashes: Map<string, string> }
     }
   >
+  /** Screenshot TUI terakhir per sesi (untuk mode bandingkan tui_screenshot). */
+  tuiShots: Map<string, { file: string; plain: string }>
   /** Grup tool yang sudah diaktifkan niatnya per sesi (auto-hide builder). */
   activeGroups: Map<string, Set<BuilderGroup>>
   storage?: {
@@ -1013,6 +1021,88 @@ function buildTools(state: State) {
     return { ok: true, dir, hashes, copied }
   }
 
+  /** Biner executable di dist/build/out project (nama cocok modul/root diutamakan). */
+  const findPackageBinary = (): string | undefined => {
+    let preferred = path.basename(path.resolve(root))
+    try {
+      const m = fs.readFileSync(path.join(root, "go.mod"), "utf8").match(/^module\s+(\S+)/m)
+      if (m) preferred = m[1].split("/").pop() ?? preferred
+    } catch {}
+    const candidates: string[] = []
+    for (const dirName of ["dist", "build", "out"]) {
+      const dirAbs = path.join(root, dirName)
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(dirAbs, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const e of entries) {
+        if (!e.isFile() || e.isSymbolicLink()) continue
+        if (/\.(zip|json|txt|md|db|db-wal|db-shm)$/i.test(e.name)) continue
+        const abs = path.join(dirAbs, e.name)
+        try {
+          if ((fs.statSync(abs).mode & 0o111) !== 0) candidates.push(abs)
+        } catch {}
+      }
+    }
+    return candidates.find((c) => path.basename(c) === preferred) ?? (candidates.length === 1 ? candidates[0] : undefined)
+  }
+
+  /** Build sekali biner Go ke dalam sandbox (dipakai sesudahnya oleh sesi). */
+  const buildGoBinaryInto = async (
+    sandboxDir: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; bin: string } | { ok: false; error: string }> => {
+    let preferred = path.basename(path.resolve(root))
+    try {
+      const m = fs.readFileSync(path.join(root, "go.mod"), "utf8").match(/^module\s+(\S+)/m)
+      if (m) preferred = m[1].split("/").pop() ?? preferred
+    } catch {}
+    let pkgArg = "."
+    try {
+      const cmdRoot = path.join(root, "cmd")
+      const mains = fs
+        .readdirSync(cmdRoot, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && fs.existsSync(path.join(cmdRoot, e.name, "main.go")))
+        .map((e) => e.name)
+      if (mains.length === 1) {
+        pkgArg = `./cmd/${mains[0]}`
+        preferred = mains[0]
+      }
+    } catch {}
+    const binDir = path.join(sandboxDir, ".builder-bin")
+    const bin = path.join(binDir, preferred)
+    try {
+      fs.mkdirSync(binDir, { recursive: true })
+    } catch {}
+    try {
+      fs.rmSync(bin, { force: true })
+    } catch {}
+    const r = await runCommand({ root, program: "go", args: ["build", "-o", bin, pkgArg], timeoutMs: 300000, signal, maxOutputChars: 200000 })
+    if (r.spawnError || r.code !== 0) {
+      const tail = r.output?.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300) ?? ""
+      return { ok: false, error: `build sandbox go gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""}` }
+    }
+    return { ok: true, bin }
+  }
+
+  const parseEnvInput = (raw: unknown): { ok: true; env?: Record<string, string> } | { ok: false; error: string } => {
+    if (raw === undefined) return { ok: true }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "env harus objek {KEY: \"value\"}" }
+    const entries = Object.entries(raw as Record<string, unknown>)
+    if (entries.length > 50) return { ok: false, error: "env maks. 50 variabel" }
+    const env: Record<string, string> = {}
+    for (const [k, v] of entries) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return { ok: false, error: `nama env tidak valid: ${k}` }
+      if (typeof v !== "string" || v.length > 500 || /[\n\r]/.test(v)) {
+        return { ok: false, error: `nilai env ${k} harus string <=500 karakter tanpa newline` }
+      }
+      env[k] = v
+    }
+    return { ok: true, env }
+  }
+
   const sandboxChangedFiles = (sandbox: { dir: string; hashes: Map<string, string> }): string[] => {
     const changed: string[] = []
     const current = new Set<string>()
@@ -1070,6 +1160,8 @@ function buildTools(state: State) {
         return jsonResult({ ok: false, session, screen: "", error: `sesi TUI tidak dikenal (hanya sesi yang dibuat builder_tui_capture yang bisa dikendalikan): ${session}` })
       }
     } else {
+      const parsedEnv = parseEnvInput(input?.env)
+      if (!parsedEnv.ok) return jsonResult({ ok: false, session: "", screen: "", error: parsedEnv.error })
       let command: string[]
       const commandExplicit = Array.isArray(input?.command) && input.command.length > 0
       if (commandExplicit) {
@@ -1104,14 +1196,28 @@ function buildTools(state: State) {
         if (!created.ok) return jsonResult({ ok: false, session: "", screen: "", error: created.error })
         sandboxMeta = { dir: created.dir, hashes: created.hashes }
         sessionCwd = created.dir
-        // Default `go run .` menunjuk paket di root asli (cwd tetap
-        // sandbox): sumber ditemukan lewat modul project, config
-        // relatif dibaca/ditulis di sandbox.
-        if (!commandExplicit && command[0] === "go" && command[1] === "run" && command[2] === ".") {
-          command = ["go", "run", path.resolve(root)]
+        if (!commandExplicit) {
+          // Pakai biner package terakhir bila ada (dist/build/out);
+          // untuk proyek Go tanpa biner, build sekali ke sandbox.
+          // Selain itu default `go run .` menunjuk paket di root asli
+          // (cwd tetap sandbox): sumber ditemukan lewat modul project,
+          // config relatif dibaca/ditulis di sandbox.
+          const packagedBin = findPackageBinary()
+          if (packagedBin) {
+            command = [packagedBin]
+          } else if (command[0] === "go" && command[1] === "run") {
+            const built = await buildGoBinaryInto(created.dir, ctx?.signal)
+            if (!built.ok) {
+              try {
+                fs.rmSync(created.dir, { recursive: true, force: true })
+              } catch {}
+              return jsonResult({ ok: false, session: "", screen: "", error: built.error })
+            }
+            command = [built.bin]
+          }
         }
       }
-      const started = await startTuiSession({ root: sessionCwd, command, cols, rows, signal: ctx?.signal })
+      const started = await startTuiSession({ root: sessionCwd, command, cols, rows, env: parsedEnv.env, signal: ctx?.signal })
       if (!started.ok) {
         if (sandboxMeta) {
           try {
@@ -1122,6 +1228,25 @@ function buildTools(state: State) {
       }
       session = started.session
       state.tuiSessions.set(session, { cols, rows, ...(sandboxMeta ? { sandbox: sandboxMeta } : {}) })
+    }
+    // Capture lanjutan dengan cols/rows eksplisit me-resize sesi yang ada.
+    if (
+      typeof input?.session === "string" &&
+      input.session &&
+      (typeof input?.cols === "number" || typeof input?.rows === "number")
+    ) {
+      const cur = state.tuiSessions.get(session)
+      if (cur) {
+        const nc = clampInt(input.cols, cur.cols, 20, 300) ?? cur.cols
+        const nr = clampInt(input.rows, cur.rows, 10, 100) ?? cur.rows
+        if (nc !== cur.cols || nr !== cur.rows) {
+          if (!(await resizeTuiSession(session, nc, nr, root, ctx?.signal))) {
+            return jsonResult({ ok: false, session, screen: "", error: `gagal resize sesi TUI ke ${nc}x${nr}` })
+          }
+          cur.cols = nc
+          cur.rows = nr
+        }
+      }
     }
     const dims = state.tuiSessions.get(session) ?? { cols, rows }
     const sandboxMeta = state.tuiSessions.get(session)?.sandbox
@@ -1207,8 +1332,8 @@ function buildTools(state: State) {
         count: clampInt(m.count, 1, 1, 50) ?? 1,
       }
     }
-    if (!expandedKeys.length && !mouseEvent) {
-      return jsonResult({ ok: false, session, screen: "", error: "keys tidak kosong (maks. 50 item) atau beri mouse event" })
+    if (!expandedKeys.length && !mouseEvent && input?.resize === undefined) {
+      return jsonResult({ ok: false, session, screen: "", error: "keys tidak kosong (maks. 50 item), atau beri mouse/resize" })
     }
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
     const waitMs = clampInt(input?.waitMs, 800, 0, 60000) ?? 800
@@ -1217,6 +1342,19 @@ function buildTools(state: State) {
     const before = await captureTuiSession(session, root, ctx?.signal, color)
     if (!before.ok) {
       return jsonResult({ ok: false, session, screen: "", error: before.error })
+    }
+    if (input?.resize !== undefined) {
+      const rz = (input.resize ?? {}) as Record<string, unknown>
+      const cur = state.tuiSessions.get(session)
+      const nc = clampInt(rz.cols, cur?.cols ?? 80, 20, 300) ?? cur?.cols ?? 80
+      const nr = clampInt(rz.rows, cur?.rows ?? 24, 10, 100) ?? cur?.rows ?? 24
+      if (!(await resizeTuiSession(session, nc, nr, root, ctx?.signal))) {
+        return jsonResult({ ok: false, session, screen: "", error: `gagal resize sesi TUI ke ${nc}x${nr}` })
+      }
+      if (cur) {
+        cur.cols = nc
+        cur.rows = nr
+      }
     }
     if (expandedKeys.length && !(await sendTuiKeys(session, expandedKeys, root, ctx?.signal, expandedDelays))) {
       return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (sesi mungkin sudah berakhir)" })
@@ -1352,6 +1490,185 @@ function buildTools(state: State) {
     return jsonResult(output)
   }
 
+  const tuiScreenshot = async (input: any, ctx: any) => {
+    let screenText = typeof input?.screen === "string" ? input.screen : ""
+    let sessionName = ""
+    if (typeof input?.session === "string" && input.session) {
+      sessionName = input.session
+      if (!state.tuiSessions.has(sessionName)) {
+        return jsonResult({ ok: false, file: "", error: `sesi TUI tidak dikenal: ${sessionName}` })
+      }
+      const cap = await captureTuiSession(sessionName, root, ctx?.signal, true)
+      if (!cap.ok) return jsonResult({ ok: false, file: "", error: cap.error })
+      screenText = cap.screen
+    }
+    if (!screenText) {
+      return jsonResult({ ok: false, file: "", error: "screen kosong — beri screen (teks/ANSI) atau session yang hidup" })
+    }
+    const plain = stripAnsi(screenText)
+    const lines = plain.split("\n")
+    const colsDetected = Math.max(1, ...lines.map((l) => displayWidth(l)))
+    let outAbs: string
+    if (typeof input?.outFile === "string" && input.outFile.trim()) {
+      const resolved = resolveInsideProject(root, input.outFile.trim())
+      if (!resolved.ok) return jsonResult({ ok: false, file: "", error: `outFile di luar proyek: ${input.outFile}` })
+      outAbs = resolved.abs.toLowerCase().endsWith(".png") ? resolved.abs : `${resolved.abs}.png`
+    } else {
+      outAbs = path.join(os.tmpdir(), `builder-tui-${crypto.randomBytes(4).toString("hex")}.png`)
+    }
+    const width = clampInt(input?.width, Math.min(2400, colsDetected * 9 + 48), 240, 3000) ?? 800
+    const height = clampInt(input?.height, Math.min(2000, lines.length * 21 + 48), 200, 2400) ?? 600
+    const htmlPath = path.join(os.tmpdir(), `builder-tui-shot-${crypto.randomBytes(6).toString("hex")}.html`)
+    let shot: { ok: boolean; file?: string; error?: string }
+    try {
+      fs.writeFileSync(htmlPath, renderTuiHtml(screenText.slice(0, 200000), { title: typeof input?.title === "string" ? input.title : undefined }), "utf8")
+      shot = await takeScreenshot({
+        url: pathToFileURL(htmlPath).href,
+        outFile: outAbs,
+        width,
+        height,
+        timeoutMs: options.screenshotTimeoutMs,
+        browserPath: options.browserPath,
+        signal: ctx?.signal,
+      })
+    } catch (err) {
+      return jsonResult({ ok: false, file: outAbs, error: (err as Error).message })
+    } finally {
+      try {
+        fs.unlinkSync(htmlPath)
+      } catch {}
+    }
+    if (!shot.ok) return jsonResult({ ok: false, file: outAbs, error: shot.error ?? "screenshot gagal" })
+
+    const output: Record<string, unknown> = {
+      ok: true,
+      file: outAbs,
+      width,
+      height,
+      cols: colsDetected,
+      lines: lines.length,
+    }
+    if (sessionName) {
+      if (input?.compare === true) {
+        const prev = state.tuiShots.get(sessionName)
+        if (prev) {
+          const prevLines = prev.plain.split("\n")
+          const maxLines = Math.max(prevLines.length, lines.length)
+          let changedLines = 0
+          let changedCells = 0
+          for (let i = 0; i < maxLines; i++) {
+            const a = [...(prevLines[i] ?? "")]
+            const b = [...(lines[i] ?? "")]
+            if ((prevLines[i] ?? "") !== (lines[i] ?? "")) changedLines++
+            const maxCells = Math.max(a.length, b.length)
+            for (let j = 0; j < maxCells; j++) if (a[j] !== b[j]) changedCells++
+          }
+          output.previous_file = prev.file
+          output.changed_lines = changedLines
+          output.changed_cells = changedCells
+          output.lines_before = prevLines.length
+        } else {
+          output.compare_available = false
+        }
+      }
+      state.tuiShots.set(sessionName, { file: outAbs, plain })
+    }
+    return jsonResult(output)
+  }
+
+  const tuiThemeAudit = async (input: any) => {
+    let themesRaw: Record<string, unknown> | undefined
+    const readThemesFile = (raw: string): Record<string, unknown> => {
+      const resolved = resolveInsideProject(root, raw)
+      if (!resolved.ok) throw new Error(`themesFile di luar proyek: ${raw}`)
+      const parsed = JSON.parse(fs.readFileSync(resolved.abs, "utf8"))
+      if (parsed && typeof parsed === "object" && parsed.themes && typeof parsed.themes === "object") return parsed.themes
+      return parsed
+    }
+    try {
+      if (typeof input?.themesFile === "string" && input.themesFile.trim()) {
+        themesRaw = readThemesFile(input.themesFile.trim())
+      } else if (input?.themes && typeof input.themes === "object" && !Array.isArray(input.themes)) {
+        themesRaw = input.themes
+      } else if (input?.palette && typeof input.palette === "object" && !Array.isArray(input.palette)) {
+        themesRaw = { [typeof input?.name === "string" && input.name.trim() ? input.name.trim() : "default"]: input.palette }
+      }
+    } catch (err) {
+      return jsonResult({ ok: false, themes: [], error: (err as Error).message })
+    }
+    if (!themesRaw || !Object.keys(themesRaw).length) {
+      return jsonResult({ ok: false, themes: [], error: "beri themes (objek nama→palet), palette tunggal, atau themesFile di dalam proyek" })
+    }
+    if (Object.keys(themesRaw).length > 50) {
+      return jsonResult({ ok: false, themes: [], error: "maks. 50 tema per panggilan" })
+    }
+    const results: unknown[] = []
+    for (const [name, paletteRaw] of Object.entries(themesRaw)) {
+      if (!paletteRaw || typeof paletteRaw !== "object" || Array.isArray(paletteRaw)) {
+        return jsonResult({ ok: false, themes: [], error: `tema ${name}: palet harus objek role→warna` })
+      }
+      const palette: Record<string, string | string[] | undefined> = {}
+      for (const [role, v] of Object.entries(paletteRaw as Record<string, unknown>)) {
+        if (typeof v === "string") palette[role] = v
+        else if (Array.isArray(v) && v.every((x) => typeof x === "string")) palette[role] = v as string[]
+        else if (v !== undefined) return jsonResult({ ok: false, themes: [], error: `tema ${name}: warna ${role} harus string hex atau array hex` })
+      }
+      try {
+        results.push(
+          auditTuiTheme(name, palette, {
+            defaultBackground: typeof input?.defaultBackground === "string" ? input.defaultBackground : undefined,
+          }),
+        )
+      } catch (err) {
+        return jsonResult({ ok: false, themes: [], error: `tema ${name}: ${(err as Error).message}` })
+      }
+    }
+    return jsonResult({ ok: true, thresholds: { pass: 4.5, warn: 3.0 }, themes: results })
+  }
+
+  const benchTool = async (input: any, ctx: any) => {
+    const pattern = typeof input?.pattern === "string" && input.pattern.trim() ? input.pattern.trim() : "."
+    const pkg = typeof input?.pkg === "string" && input.pkg.trim() ? input.pkg.trim() : "./..."
+    if (pattern.length > 200 || /\s/.test(pattern) || pkg.length > 200 || /\s/.test(pkg)) {
+      return jsonResult({ ok: false, rows: [], error: "pattern/pkg tidak valid (maks. 200 karakter, tanpa spasi)" })
+    }
+    const count = clampInt(input?.count, 1, 1, 10) ?? 1
+    const timeoutMs = clampInt(input?.timeoutMs, 180000, 10000, 600000) ?? 180000
+    const r = await runCommand({
+      root,
+      program: "go",
+      args: ["test", "-run", "^$", "-bench", pattern, "-benchmem", `-count=${count}`, pkg],
+      timeoutMs,
+      signal: ctx?.signal,
+      maxOutputChars: 1000000,
+    })
+    if (r.spawnError) return jsonResult({ ok: false, rows: [], error: `go tidak bisa dijalankan: ${r.spawnError}` })
+    const rows: { benchmark: string; iterations: number; ns_per_op: number; bytes_per_op?: number; allocs_per_op?: number }[] = []
+    for (const line of r.output.split("\n")) {
+      const m = line.match(/^(\S+?)(?:-\d+)?\s+(\d+)\s+([\d.]+)\s+ns\/op(?:\s+([\d.]+)\s+B\/op)?(?:\s+(\d+)\s+allocs\/op)?/)
+      if (!m) continue
+      rows.push({
+        benchmark: m[1],
+        iterations: Number(m[2]),
+        ns_per_op: Number(m[3]),
+        ...(m[4] !== undefined ? { bytes_per_op: Number(m[4]) } : {}),
+        ...(m[5] !== undefined ? { allocs_per_op: Number(m[5]) } : {}),
+      })
+    }
+    rows.sort((a, b) => a.ns_per_op - b.ns_per_op)
+    const tail = r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
+    return jsonResult({
+      ok: r.code === 0 && rows.length > 0,
+      rows,
+      summary: {
+        benchmarks: rows.length,
+        fastest: rows[0] ?? null,
+        slowest: rows[rows.length - 1] ?? null,
+      },
+      ...(r.code !== 0 ? { error: `go test -bench keluar dengan exit ${r.code}${tail ? ` — ${tail}` : ""}` } : {}),
+    })
+  }
+
   return {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
@@ -1360,7 +1677,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, bench: benchTool,
   }
 }
 
@@ -1377,6 +1694,7 @@ export default Plugin.define({
       preview: { output: "" },
       activeGroups: new Map(),
       tuiSessions: new Map(),
+      tuiShots: new Map(),
       storage: (ctx as any).storage,
     }
 
@@ -2009,7 +2327,8 @@ export default Plugin.define({
             waitFor: { type: "string", description: "Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false" },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
-            sandbox: { type: "boolean", description: "Run in a temp-dir sandbox with copied config files so the app cannot modify real project files" },
+            env: { type: "object", additionalProperties: { type: "string" }, description: "Extra environment variables for the pane process, e.g. {\"TERM\":\"xterm-256color\",\"NO_COLOR\":\"1\"} to force color-profile fallbacks deterministically" },
+            sandbox: { type: "boolean", description: "Run in a temp-dir sandbox with copied config files so the app cannot modify real project files (uses latest dist binary, or builds once into the sandbox for Go projects)" },
             sandboxFiles: { type: "array", items: { type: "string" }, description: "Project-relative files/dirs to copy into the sandbox (implies sandbox; default config.json + JS manifests when present)" },
           },
           additionalProperties: false,
@@ -2074,6 +2393,15 @@ export default Plugin.define({
               },
               required: ["action"],
               additionalProperties: false,
+            },
+            resize: {
+              type: "object",
+              properties: {
+                cols: { type: "integer", minimum: 20, maximum: 500 },
+                rows: { type: "integer", minimum: 10, maximum: 300 },
+              },
+              additionalProperties: false,
+              description: "Resize the live session window first (SIGWINCH to the app), then send keys/mouse",
             },
             waitFor: { type: "string", description: "Regex/substring expected in the plain screen after the events; wait until it appears or waitMs elapses (condition_met reports which)" },
             waitMs: { type: "integer", minimum: 0, maximum: 60000 },
@@ -2202,6 +2530,102 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiGradient,
+      })
+      editor.add({
+        name: "tui_screenshot",
+        description:
+          "Render a TUI screen (live builder session with colors, or pasted ANSI text) to a real PNG file (path returned) in one call — truecolor gradients included. With compare:true on a session, also reports changed lines/cells vs the previous screenshot of that session. Uses the installed headless browser; the older tui_render -> write -> preview -> screenshot chain still works.",
+        input: {
+          type: "object",
+          properties: {
+            session: { type: "string", description: "Live session to capture (with colors) and screenshot" },
+            screen: { type: "string", description: "Screen text (ANSI honored) to screenshot instead of a live session" },
+            outFile: { type: "string", description: "PNG path inside the project (default: temp dir)" },
+            title: { type: "string" },
+            width: { type: "integer", minimum: 240, maximum: 3000 },
+            height: { type: "integer", minimum: 200, maximum: 2400 },
+            compare: { type: "boolean", description: "Session only: diff vs previous screenshot of this session (changed lines/cells + previous file)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            file: { type: "string" },
+            width: { type: "number" },
+            height: { type: "number" },
+            cols: { type: "number" },
+            lines: { type: "number" },
+            previous_file: { type: "string" },
+            changed_lines: { type: "number" },
+            changed_cells: { type: "number" },
+            lines_before: { type: "number" },
+            compare_available: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiScreenshot,
+      })
+      editor.add({
+        name: "tui_theme_audit",
+        description:
+          "Audit TUI theme palettes: WCAG contrast ratios for text/accent/muted/up/down/warn against background (status_hint against status_bg when present; gradient endpoints judged by their worst ratio), pass>=4.5/warn>=3 verdicts, plus protanopia/deuteranopia simulation of the semantic up/down/warn trio. Themes come from inline objects, a single palette, or a project JSON file.",
+        input: {
+          type: "object",
+          properties: {
+            themes: { type: "object", additionalProperties: true, description: "Map theme name -> palette {background, text, accent, muted, up, down, warn, status_hint, status_bg}; values are hex strings or hex arrays (gradient endpoints)" },
+            palette: { type: "object", additionalProperties: true, description: "Single palette (name via name input)" },
+            name: { type: "string", description: "Name for a single palette (default: default)" },
+            themesFile: { type: "string", description: "Project-relative JSON file holding {themes:{...}} or a direct name->palette map" },
+            defaultBackground: { type: "string", description: "Assumed background hex for themes without one (default #000000; assumption is reported per theme)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            thresholds: { type: "object", additionalProperties: true },
+            themes: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiThemeAudit,
+      })
+      editor.add({
+        name: "bench",
+        description:
+          "Run registered Go benchmarks (go test -bench -benchmem) and return a compact sorted summary: per-benchmark iterations, ns/op, B/op, allocs/op plus fastest/slowest. For spotting TUI frame-cost regressions.",
+        input: {
+          type: "object",
+          properties: {
+            pattern: { type: "string", description: "Benchmark regex (default: .)" },
+            pkg: { type: "string", description: "Package pattern (default: ./...)" },
+            count: { type: "integer", minimum: 1, maximum: 10 },
+            timeoutMs: { type: "integer", minimum: 10000, maximum: 600000 },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            rows: { type: "array", items: { type: "object", additionalProperties: true } },
+            summary: { type: "object", additionalProperties: true },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.bench,
       })
     })
 
