@@ -1,6 +1,6 @@
 # Builder — OpenCode Builder Tools
 
-[![CI](https://github.com/MinatoAka/builder/actions/workflows/ci.yml/badge.svg)](https://github.com/MinatoAka/builder/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/MinatoAka/builder/ci.yml?branch=main&label=CI)](https://github.com/MinatoAka/builder/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/MinatoAka/builder)](LICENSE)
 [![Version](https://img.shields.io/badge/dynamic/json?label=version&prefix=v&query=%24.version&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Fbuilder%2Fmain%2Fpackage.json)](package.json)
 [![OpenCode Plugin](https://img.shields.io/badge/OpenCode-plugin%20server-blueviolet)](https://opencode.ai/docs/build/plugins)
