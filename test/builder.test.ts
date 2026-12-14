@@ -6,7 +6,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import * as zlib from "node:zlib"
-import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
+import plugin, { detectBuilderGroups, normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
 import { contrastRatio, parseRgb } from "../src/audit.ts"
 import { findAndroidTool, inspectApk, parseAndroidManifest } from "../src/apk.ts"
 import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
@@ -21,7 +21,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { auditTuiText, displayWidth } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, displayWidth, renderTuiHtml, stripAnsi } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -42,6 +42,7 @@ async function freePort(): Promise<number> {
 
 async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   const defs = new Map<string, any>()
+  const commands = new Map<string, any>()
   let namespace: any
   const hooks: Record<string, any> = {}
   const storageData = new Map<string, unknown>()
@@ -57,6 +58,15 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
     session: {
       hook: async (name: string, cb: any) => {
         hooks[name] = cb
+        return { dispose: async () => {} }
+      },
+      prompt: async () => {},
+    },
+    command: {
+      transform: async (cb: any) => {
+        cb({
+          add: (def: any) => commands.set(def.name, def),
+        })
         return { dispose: async () => {} }
       },
     },
@@ -87,7 +97,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
     const parsed = typeof res.content === "string" ? JSON.parse(res.content) : res.output
     return { res, parsed }
   }
-  return { defs, hooks, call, cleanup: typeof cleanup === "function" ? cleanup : () => {} }
+  return { defs, commands, hooks, call, cleanup: typeof cleanup === "function" ? cleanup : () => {} }
 }
 
 describe("auto-hide per grup (context hook)", () => {
@@ -117,7 +127,8 @@ describe("auto-hide per grup (context hook)", () => {
     assert.equal(ev.tools.builder_build_web, undefined)
     assert.equal(ev.tools.builder_audit_secrets, undefined)
     assert.equal(ev.tools.builder_clean, undefined)
-    assert.equal(ev.tools.builder_tui_capture, undefined)
+    // TUI ringan: selalu tampil, tidak digate ke proyek besar.
+    assert.ok(ev.tools.builder_tui_capture)
     assert.ok(ev.tools.read)
   })
 
@@ -163,6 +174,40 @@ describe("auto-hide per grup (context hook)", () => {
     if (typeof manual.hooks.context === "function") await manual.hooks.context(ev2)
     assert.ok(ev2.tools.builder_build_web)
     assert.ok(ev2.tools.builder_audit_secrets)
+  })
+
+  test("intent sempit: kata generik dan negasi tidak menyalakan grup; rilis eksplisit menyalakan build", () => {
+    assert.deepEqual(detectBuilderGroups("build me a login page please"), [])
+    assert.deepEqual(detectBuilderGroups("tampilkan console.log kenapa error"), [])
+    assert.deepEqual(detectBuilderGroups("perbaiki typo di halaman ini"), [])
+    assert.deepEqual(detectBuilderGroups("jangan build dulu, audit saja nanti"), ["audit"])
+    assert.deepEqual(detectBuilderGroups("siapkan rilis web sekarang"), ["build"])
+    assert.deepEqual(detectBuilderGroups("build apk production"), ["build"])
+    assert.deepEqual(detectBuilderGroups("bersihkan cache dist dulu"), ["clean"])
+    // TUI tidak lagi grup: tidak ada intent yang menghasilkannya.
+    assert.deepEqual(detectBuilderGroups("tangkap layar terminal TUI ini"), [])
+  })
+
+  test("/builder-on menyalakan grup berat per sesi; /builder-off mematikannya lagi (TUI tetap tampil)", async () => {
+    const { hooks, commands } = await loadPlugin(tempRoot())
+    assert.equal(typeof hooks.context, "function")
+    assert.ok(commands.has("builder-on"))
+    assert.ok(commands.has("builder-off"))
+
+    await commands.get("builder-on").execute({ sessionID: "big1", prompt: { text: "" }, delivery: undefined })
+    const on: any = mkEvent("big1", "coding biasa")
+    await hooks.context(on)
+    assert.ok(on.tools.builder_build_web)
+    assert.ok(on.tools.builder_audit_secrets)
+    assert.ok(on.tools.builder_clean)
+    assert.ok(on.tools.builder_tui_capture)
+
+    await commands.get("builder-off").execute({ sessionID: "big1", prompt: { text: "" }, delivery: undefined })
+    const off: any = mkEvent("big1", "coding biasa")
+    await hooks.context(off)
+    assert.equal(off.tools.builder_build_web, undefined)
+    assert.equal(off.tools.builder_clean, undefined)
+    assert.ok(off.tools.builder_tui_capture)
   })
 })
 
@@ -246,7 +291,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("dua puluh tiga tool terdaftar dengan nama builder_*", async () => {
+  test("dua puluh empat tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -273,6 +318,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_audit",
         "builder_tui_capture",
         "builder_tui_keys",
+        "builder_tui_render",
         "builder_write_file",
       ],
     )
@@ -1423,12 +1469,61 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
   test("displayWidth + auditTuiText: overflow, CJK lebar, garbled, layar kosong", () => {
     assert.equal(displayWidth("halo"), 4)
     assert.equal(displayWidth("你好"), 4)
+    // Grapheme cluster: emoji ZWJ/modifier dihitung sekali, tab ke kelipatan 8.
+    assert.equal(displayWidth("👨‍👩‍👧‍👦"), 2)
+    assert.equal(displayWidth("👍🏽"), 2)
+    assert.equal(displayWidth("a\tb"), 9)
+    assert.equal(displayWidth("ab\tc"), 9)
+    // Garis pemisah full-width bukan temuan full_width_lines.
+    const sep = auditTuiText(["─".repeat(20), "═".repeat(20), "─".repeat(20)].join("\n"), 20)
+    assert.ok(!sep.issues.some((i) => i.type === "full_width_lines"), JSON.stringify(sep.issues))
+    // ANSI: strip untuk pengukuran, statistik warna terpisah.
+    assert.equal(stripAnsi("\u001b[1;31mMerah\u001b[0m polos"), "Merah polos")
+    const colored = "\u001b[1;31m" + "x".repeat(30) + "\u001b[0m"
+    const coloredAudit = auditTuiText(colored, 40)
+    assert.ok(!coloredAudit.issues.some((i) => i.type === "overflow"), JSON.stringify(coloredAudit.issues))
+    assert.equal(coloredAudit.colors.fg_colors, 1)
+    assert.equal(coloredAudit.colors.bold, true)
+    const stats256 = ansiColorStats("\u001b[38;5;196mA\u001b[48;2;10;20;30mB\u001b[4mC")
+    assert.equal(stats256.fg_colors, 1)
+    assert.equal(stats256.bg_colors, 1)
+    assert.equal(stats256.truecolor, true)
+    assert.equal(stats256.underline, true)
+    // Border kotak miring terdeteksi; sejajar tidak.
+    const ragged = ["┌────┐", "│ a  │", "│ bb    │", "└────┘"].join("\n")
+    assert.ok(auditTuiText(ragged, 40).issues.some((i) => i.type === "border_misalignment"))
+    const aligned = ["┌────┐", "│ a  │", "│ b  │", "└────┘"].join("\n")
+    assert.ok(!auditTuiText(aligned, 40).issues.some((i) => i.type === "border_misalignment"))
+    // Trailing whitespace berulang terdeteksi.
+    const trailing = ["satu  ", "dua \t", "tiga   "].join("\n")
+    assert.ok(auditTuiText(trailing, 40).issues.some((i) => i.type === "trailing_whitespace"))
     const text = ["pendek", "x".repeat(50), "你".repeat(11), "ada \uFFFD rusak"].join("\n")
     const r = auditTuiText(text, 20)
     assert.ok(r.issues.some((i) => i.type === "overflow" && i.line === 2), JSON.stringify(r.issues))
     assert.ok(r.issues.some((i) => i.type === "overflow" && i.line === 3))
     assert.ok(r.issues.some((i) => i.type === "garbled" && i.line === 4))
     assert.ok(auditTuiText("   \n  ", 80).issues.some((i) => i.type === "empty_screen"))
+  })
+
+  test("renderTuiHtml: warna ANSI jadi span, HTML di-escape, truecolor didukung", () => {
+    const html = renderTuiHtml("\u001b[1;31mMerah\u001b[0m <b>polos</b>\n\u001b[38;2;10;20;30mRGB\u001b[0m")
+    assert.match(html, /color:#cd0000/)
+    assert.match(html, /font-weight:700/)
+    assert.match(html, /Merah/)
+    assert.match(html, /&lt;b&gt;polos&lt;\/b&gt;/)
+    assert.match(html, /color:rgb\(10,20,30\)/)
+    assert.match(html, /RGB/)
+  })
+
+  test("builder_tui_render dari teks ANSI; sesi asing ditolak", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_tui_render", { screen: "\u001b[32mHijau aman\u001b[0m" })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.match(parsed.html, /Hijau aman/)
+    assert.match(parsed.html, /color:#00cd00/)
+    const bad = await call("builder_tui_render", { session: "bukan-sesi-kita" })
+    const badParsed = bad.parsed
+    assert.equal(badParsed.ok, false)
   })
 
   test("capture → keys → audit pada skrip TUI contoh (atau jujur tanpa tmux)", async () => {

@@ -615,27 +615,41 @@ Memakai parser manifest yang sama dengan `builder_audit_apk` (tanpa
 ## Builder untuk TUI (terminal UI)
 
 Untuk proyek CLI/TUI (mis. aplikasi Go berbasis terminal), builder
-punya padanan terminal dari screenshot web — tiga tool yang bekerja
-lewat sesi **tmux** asli (PTY sungguhan), masuk grup auto-hide `tui`
-(muncul saat niat TUI/terminal terdeteksi):
+punya padanan terminal dari screenshot web — empat tool yang bekerja
+lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
+(ringan, tidak digate ke mode proyek besar seperti build/audit/clean):
 
-- **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, stop?}` →
-  `{ok, session, stopped, cols, rows, lines, screen}`. Tanpa `session`,
-  menjalankan `command` (array argv, tanpa shell) di pane baru —
-  default `go run .` bila ada `go.mod`, atau script `start`/`dev`
-  dari `package.json` (package manager dari lockfile) untuk proyek
-  TS/JS. Dengan `session`, menangkap
-  ulang sesi yang dibuat panggilan sebelumnya. Polling sampai layar
-  tidak kosong atau `waitMs` habis. `stop: true` mematikan sesi
-  sesudah capture.
-- **`builder_tui_keys`** `{session, keys, waitMs?, stop?}` — mengirim
-  key (nama key tmux seperti `Enter`/`Down`, atau teks literal)
-  lalu menunggu sampai layarnya *berubah* dari snapshot sebelum kirim,
-  dan mengembalikan layar terbaru.
+- **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, stop?, color?}` →
+  `{ok, session, stopped, cols, rows, lines, screen, screen_ansi?}`.
+  Tanpa `session`, menjalankan `command` (array argv, tanpa shell)
+  di pane baru — default `go run .` bila ada `go.mod`, atau script
+  `start`/`dev` dari `package.json` (package manager dari lockfile)
+  untuk proyek TS/JS. Dengan `session`, menangkap ulang sesi yang
+  dibuat panggilan sebelumnya. Polling menunggu layar stabil (bukan
+  sekadar tidak kosong, supaya banner awal proses tidak terpotong).
+  `stop: true` mematikan sesi sesudah capture. `color: true`
+  menyertakan `screen_ansi` mentah berisi sequence warna/style ANSI
+  (field `screen` tetap teks polos).
+- **`builder_tui_keys`** `{session, keys, waitMs?, stop?, color?}` —
+  mengirim key (nama key tmux seperti `Enter`/`Down`, atau teks
+  literal) lalu menunggu sampai layarnya *berubah* dari snapshot
+  sebelum kirim, dan mengembalikan layar terbaru.
 - **`builder_tui_audit`** `{session? | screen?, cols?}` — memeriksa
-  snapshot layar (live dari sesi atau teks tempel): baris yang lebih
-  lebar dari terminal (dihitung dengan lebar display CJK/emoji),
-  karakter pengganti U+FFFD, sisa karakter kontrol, dan layar kosong.
+  snapshot layar (live dari sesi atau teks tempel, ANSI diterima):
+  baris yang lebih lebar dari terminal (dihitung per grapheme
+  cluster — emoji ZWJ/modifier dihitung sekali, tab ke kelipatan 8),
+  karakter pengganti U+FFFD, sisa karakter kontrol, layar kosong,
+  **border kotak yang tidak sejajar**, trailing whitespace berulang,
+  dan indentasi campuran tab/spasi. Balasannya menyertakan `colors`:
+  statistik warna/style ANSI (jumlah warna fg/bg berbeda, truecolor,
+  bold/dim/italic/underline) — nol warna berarti TUI polos tanpa style.
+- **`builder_tui_render`** `{session? | screen?, title?}` → `{ok, html}` —
+  me-render layar (dari sesi live dengan warna, atau teks ANSI
+  tempel) menjadi halaman HTML terminal gelap mandiri dengan warna
+  ANSI (16 warna, 256, dan truecolor RGB) dipertahankan. Loop
+  "cakepnya": render → tulis html via `builder_write_file` →
+  `builder_preview` + `builder_screenshot` untuk melihat hasil TUI
+  secara visual, sama seperti workflow screenshot web.
 
 Prasyarat: binary `tmux` di PATH (`apt install tmux`; di Termux
 `pkg install tmux`). Hanya sesi yang dibuat tool ini yang bisa

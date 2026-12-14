@@ -21,8 +21,10 @@ import {
   auditTuiText,
   captureTuiSession,
   killTuiSession,
+  renderTuiHtml,
   sendTuiKeys,
   startTuiSession,
+  stripAnsi,
   waitForScreen,
 } from "./tui.ts"
 
@@ -45,9 +47,14 @@ export interface BuilderOptions {
   forceOn: boolean
 }
 
-export type BuilderGroup = "build" | "audit" | "clean" | "tui"
+export type BuilderGroup = "build" | "audit" | "clean"
 
-/** Tool inti yang selalu tampil; sisanya per grup niat. */
+/**
+ * Tool inti yang selalu tampil; sisanya per grup niat. Tool TUI
+ * termasuk inti yang disengaja: capture/keys/audit terminal itu
+ * ringan dan berguna juga untuk proyek kecil — tidak digate ke
+ * mode proyek besar seperti build/audit/clean.
+ */
 export const BUILDER_CORE_TOOLS = new Set([
   "builder_write_file",
   "builder_preview",
@@ -57,6 +64,10 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_check_painter",
   "builder_set_route",
   "builder_set_theme",
+  "builder_tui_capture",
+  "builder_tui_keys",
+  "builder_tui_audit",
+  "builder_tui_render",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -73,21 +84,28 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_audit_apk_security",
   ],
   clean: ["builder_clean"],
-  tui: ["builder_tui_capture", "builder_tui_keys", "builder_tui_audit"],
 }
 
-const BUILD_INTENT = /\b(build|compile|bangun|apk|production|prod|bundle|ekspor\s+webp?)\b/i
+// Intent disengaja sempit: hanya operasi berat eksplisit per grup yang
+// menyalakan grupnya (satu grup aktif tidak menyeret grup lain), dan
+// frasa negasi ("jangan build dulu, audit saja") dibuang dulu supaya
+// kata di belakangnya tidak ikut terpicu. Mode semua-grup untuk
+// proyek besar tersedia manual lewat /builder-on.
+const BUILD_INTENT =
+  /\b(build\s+(web|apk|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk|aplikasi|proyek)|compile\s+(web|apk|proyek)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
 const AUDIT_INTENT =
-  /\b(audit|review|periksa|keamanan|security|performa|performance|kontras|contrast|layout|aksesibilitas|accessibility|dependensi|deps|secret|bocor|cve|vuln|overflow|tabrakan)\b/i
-const CLEAN_INTENT = /\b(clean|bersihkan|cache|hapus\s+(dist|cache)|clear\s+cache)\b/i
-const TUI_INTENT = /\b(tui|terminal|console|tmux|bubbletea)\b/i
+  /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b/i
+const CLEAN_INTENT =
+  /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache))\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
+  const unnegated = text
+    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan)\b[^,.;]*/gi, "")
+    .replace(/\bnot\s+(build|compile|audit|clean)\b[^,.;]*/gi, "")
   const groups: BuilderGroup[] = []
-  if (BUILD_INTENT.test(text)) groups.push("build")
-  if (AUDIT_INTENT.test(text)) groups.push("audit")
-  if (CLEAN_INTENT.test(text)) groups.push("clean")
-  if (TUI_INTENT.test(text)) groups.push("tui")
+  if (BUILD_INTENT.test(unnegated)) groups.push("build")
+  if (AUDIT_INTENT.test(unnegated)) groups.push("audit")
+  if (CLEAN_INTENT.test(unnegated)) groups.push("clean")
   return groups
 }
 
@@ -934,7 +952,13 @@ function buildTools(state: State) {
       state.tuiSessions.set(session, { cols, rows })
     }
     const dims = state.tuiSessions.get(session) ?? { cols, rows }
-    const { screen } = await waitForScreen(session, root, waitMs, ctx?.signal)
+    const color = input?.color === true
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, undefined, color)
+    if (waited.error) {
+      state.tuiSessions.delete(session)
+      return jsonResult({ ok: false, session, screen: "", error: waited.error })
+    }
+    const screen = color ? stripAnsi(waited.screen) : waited.screen
     let stopped = false
     if (input?.stop === true) {
       await killTuiSession(session, root)
@@ -950,6 +974,7 @@ function buildTools(state: State) {
       rows: dims.rows,
       lines: screen.split("\n").length,
       screen: out.screen,
+      ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
       ...(out.truncated ? { truncated: true } : {}),
     })
   }
@@ -964,14 +989,20 @@ function buildTools(state: State) {
       return jsonResult({ ok: false, session, screen: "", error: "keys harus array string tidak kosong (maks. 20)" })
     }
     const waitMs = clampInt(input?.waitMs, 800, 0, 30000) ?? 800
-    const before = await captureTuiSession(session, root, ctx?.signal)
+    const color = input?.color === true
+    const before = await captureTuiSession(session, root, ctx?.signal, color)
     if (!before.ok) {
       return jsonResult({ ok: false, session, screen: "", error: before.error })
     }
     if (!(await sendTuiKeys(session, keys, root, ctx?.signal))) {
       return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (sesi mungkin sudah berakhir)" })
     }
-    const { screen } = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen)
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color)
+    if (waited.error) {
+      state.tuiSessions.delete(session)
+      return jsonResult({ ok: false, session, screen: "", error: waited.error })
+    }
+    const screen = color ? stripAnsi(waited.screen) : waited.screen
     let stopped = false
     if (input?.stop === true) {
       await killTuiSession(session, root)
@@ -988,6 +1019,7 @@ function buildTools(state: State) {
       rows: dims.rows,
       lines: screen.split("\n").length,
       screen: out.screen,
+      ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
       ...(out.truncated ? { truncated: true } : {}),
     })
   }
@@ -1000,7 +1032,7 @@ function buildTools(state: State) {
       if (!state.tuiSessions.has(session)) {
         return jsonResult({ ok: false, issues: [], total_issues: 0, lines: 0, cols: 80, error: `sesi TUI tidak dikenal: ${session}` })
       }
-      const cap = await captureTuiSession(session, root, ctx?.signal)
+      const cap = await captureTuiSession(session, root, ctx?.signal, true)
       if (!cap.ok) return jsonResult({ ok: false, issues: [], total_issues: 0, lines: 0, cols: 80, error: cap.error })
       screenText = cap.screen
       cols = state.tuiSessions.get(session)?.cols
@@ -1014,9 +1046,33 @@ function buildTools(state: State) {
       total_issues: r.issues.length,
       lines: r.lines,
       cols,
+      colors: r.colors,
     }
     if (r.issues.length > 50) output.truncated = true
     return jsonResult(output)
+  }
+
+  const tuiRender = async (input: any, ctx: any) => {
+    let screenText = typeof input?.screen === "string" ? input.screen : ""
+    if (typeof input?.session === "string" && input.session) {
+      const session = input.session
+      if (!state.tuiSessions.has(session)) {
+        return jsonResult({ ok: false, html: "", error: `sesi TUI tidak dikenal: ${session}` })
+      }
+      const cap = await captureTuiSession(session, root, ctx?.signal, true)
+      if (!cap.ok) return jsonResult({ ok: false, html: "", error: cap.error })
+      screenText = cap.screen
+    }
+    if (!screenText) {
+      return jsonResult({ ok: false, html: "", error: "screen kosong — beri screen (teks/ANSI) atau session yang hidup" })
+    }
+    const capped = screenText.slice(0, 200000)
+    const html = renderTuiHtml(capped, { title: typeof input?.title === "string" ? input.title : undefined })
+    return jsonResult({
+      ok: true,
+      html,
+      ...(capped.length < screenText.length ? { truncated: true } : {}),
+    })
   }
 
   return {
@@ -1027,7 +1083,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender,
   }
 }
 
@@ -1060,22 +1116,48 @@ export default Plugin.define({
     // Auto-hide per grup: tool inti selalu tampil; build/audit/clean
     // disembunyikan dari request sampai niatnya terdeteksi untuk sesi
     // itu (sticky), forceOn, atau autoHide dimatikan di config.
+    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean"]
     const setGroupActive = async (sessionID: string, group: BuilderGroup) => {
-      if (!state.activeGroups.has(sessionID)) state.activeGroups.set(sessionID, new Set())
+      if (!state.activeGroups.has(sessionID)) {
+        state.activeGroups.set(sessionID, new Set())
+        // Cap agar server berumur panjang tidak menimbun sesi mati.
+        while (state.activeGroups.size > 500) {
+          const oldest = state.activeGroups.keys().next().value
+          if (oldest === undefined) break
+          state.activeGroups.delete(oldest)
+        }
+      }
       state.activeGroups.get(sessionID)!.add(group)
       try {
         await state.storage?.set?.(`group:${sessionID}:${group}`, true)
       } catch {}
     }
-    const activeGroupsFor = async (sessionID: string): Promise<Set<BuilderGroup>> => {
-      const out = new Set<BuilderGroup>(state.activeGroups.get(sessionID) ?? [])
-      if (options.forceOn || !options.autoHide) {
-        return new Set<BuilderGroup>(["build", "audit", "clean", "tui"])
+    const setAllGroupsActive = async (sessionID: string, value: boolean) => {
+      if (value) {
+        for (const g of BUILDER_GROUPS) await setGroupActive(sessionID, g)
+      } else {
+        state.activeGroups.delete(sessionID)
+        for (const g of BUILDER_GROUPS) {
+          try {
+            await state.storage?.set?.(`group:${sessionID}:${g}`, false)
+          } catch {}
+        }
       }
-      for (const g of ["build", "audit", "clean", "tui"] as BuilderGroup[]) {
+    }
+    const activeGroupsFor = async (sessionID: string): Promise<Set<BuilderGroup>> => {
+      // Hanya dipanggil dari hook context yang terdaftar saat
+      // autoHide && !forceOn — tidak ada cabang forceOn di sini.
+      const out = new Set<BuilderGroup>(state.activeGroups.get(sessionID) ?? [])
+      for (const g of BUILDER_GROUPS) {
         if (out.has(g)) continue
         try {
-          if ((await state.storage?.get?.(`group:${sessionID}:${g}`)) === true) out.add(g)
+          if ((await state.storage?.get?.(`group:${sessionID}:${g}`)) === true) {
+            // Cache hit storage ke memori supaya request berikutnya
+            // tidak membaca storage berulang untuk grup yang sama.
+            out.add(g)
+            if (!state.activeGroups.has(sessionID)) state.activeGroups.set(sessionID, new Set())
+            state.activeGroups.get(sessionID)!.add(g)
+          }
         } catch {}
       }
       return out
@@ -1100,6 +1182,46 @@ export default Plugin.define({
       }
     } catch (err) {
       console.error("[builder] pendaftaran hook context dilewati:", err)
+    }
+
+    // Override manual per sesi: /builder-on menyalakan semua grup
+    // berat (build/audit/clean) — dimaksudkan untuk proyek besar.
+    // Tool inti dan TUI selalu tampil tanpa command ini.
+    try {
+      if (typeof ctx.command?.transform === "function") {
+        await ctx.command.transform((editor: any) => {
+          editor.add({
+            name: "builder-on",
+            description:
+              "Aktifkan semua grup berat builder (build/audit/clean) untuk sesi ini — untuk proyek besar. Tool inti dan TUI selalu tersedia tanpa command ini.",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setAllGroupsActive(String(sessionID), true)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode builder (proyek besar) aktif untuk sesi ini. Semua tool builder_build_*, builder_audit_*, dan builder_clean tersedia.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+          editor.add({
+            name: "builder-off",
+            description:
+              "Matikan lagi grup berat builder untuk sesi ini (build/audit/clean disembunyikan lagi; inti dan TUI tetap tampil)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setAllGroupsActive(String(sessionID), false)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Grup berat builder nonaktif untuk sesi ini. Tool inti dan builder_tui_* tetap tersedia.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+        })
+      }
+    } catch (err) {
+      console.error("[builder] pendaftaran command dilewati:", err)
     }
 
     await ctx.tool.transform((editor) => {
@@ -1608,6 +1730,7 @@ export default Plugin.define({
             rows: { type: "integer", minimum: 10, maximum: 100 },
             waitMs: { type: "integer", minimum: 100, maximum: 30000 },
             stop: { type: "boolean", description: "Kill the session after capturing" },
+            color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
           },
           additionalProperties: false,
         },
@@ -1621,6 +1744,7 @@ export default Plugin.define({
             rows: { type: "number" },
             lines: { type: "number" },
             screen: { type: "string" },
+            screen_ansi: { type: "string" },
             truncated: { type: "boolean" },
             error: { type: "string" },
           },
@@ -1641,6 +1765,7 @@ export default Plugin.define({
             keys: { type: "array", items: { type: "string" }, description: "Keys to send, e.g. [\"Down\", \"Enter\"] or [\"q\"]" },
             waitMs: { type: "integer", minimum: 0, maximum: 30000 },
             stop: { type: "boolean", description: "Kill the session after capturing" },
+            color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
           },
           required: ["session", "keys"],
           additionalProperties: false,
@@ -1655,6 +1780,7 @@ export default Plugin.define({
             rows: { type: "number" },
             lines: { type: "number" },
             screen: { type: "string" },
+            screen_ansi: { type: "string" },
             truncated: { type: "boolean" },
             error: { type: "string" },
           },
@@ -1667,7 +1793,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_audit",
         description:
-          "Audit a TUI screen (from a live builder session or pasted screen text) for overflow beyond terminal width, garbled encoding, leftover control chars, and empty screens.",
+          "Audit a TUI screen (from a live builder session or pasted screen text, ANSI colors welcome) for overflow beyond terminal width, garbled encoding, leftover control chars, empty screens, misaligned box borders, trailing whitespace, and mixed tab/space indent. Returns ANSI color/style stats (fg/bg color counts, bold/dim/italic/underline, truecolor).",
         input: {
           type: "object",
           properties: {
@@ -1686,6 +1812,7 @@ export default Plugin.define({
             truncated: { type: "boolean" },
             lines: { type: "number" },
             cols: { type: "number" },
+            colors: { type: "object", additionalProperties: true },
             error: { type: "string" },
           },
           required: ["ok"],
@@ -1693,6 +1820,33 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiAudit,
+      })
+      editor.add({
+        name: "tui_render",
+        description:
+          "Render a TUI screen (live builder session or pasted text, ANSI colors preserved) into a self-contained dark-terminal HTML page. Write the html to a file with builder_write_file, then preview/screenshot it to judge the TUI look visually.",
+        input: {
+          type: "object",
+          properties: {
+            session: { type: "string", description: "Live session to capture (with colors) and render" },
+            screen: { type: "string", description: "Screen text to render instead of a live session (ANSI sequences honored)" },
+            title: { type: "string", description: "HTML page title (default: TUI)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            html: { type: "string" },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiRender,
       })
     })
 
@@ -1718,9 +1872,11 @@ export default Plugin.define({
       console.error("[builder] pendaftaran hook shell dilewati:", err)
     }
 
-    return () => {
+    return async () => {
       stopPreview(state.preview)
-      for (const name of state.tuiSessions.keys()) void killTuiSession(name, state.root)
+      // Tunggu kill selesai: cleanup fire-and-forget bisa kalah dari
+      // keluarnya host dan meninggalkan sesi tmux yatim selamanya.
+      await Promise.all([...state.tuiSessions.keys()].map((name) => killTuiSession(name, state.root).catch(() => {})))
       state.tuiSessions.clear()
     }
   },
