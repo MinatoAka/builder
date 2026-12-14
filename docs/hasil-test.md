@@ -1,0 +1,110 @@
+# Hasil Test & Verifikasi
+
+Halaman ini mendokumentasikan bukti pengujian plugin builder pada saat
+commit pertama (`bc3f0cc`). Semua angka di bawah adalah keluaran perintah
+yang benar-benar dijalankan di mesin pengembangan (Linux, Node 24), bukan
+perkiraan.
+
+## Test otomatis
+
+Perintah:
+
+```bash
+npm install
+npm test          # node --test test/builder.test.ts
+npm run typecheck # tsc --noEmit
+```
+
+Hasil terakhir sebelum commit:
+
+```text
+ℹ tests 18
+ℹ suites 7
+ℹ pass 18
+ℹ fail 0
+ℹ duration_ms 7166.820571
+```
+
+Typecheck (`tsc --noEmit`): bersih, tanpa error.
+
+### Yang dicakup test (`test/builder.test.ts`)
+
+| Suite | Jumlah | Isi |
+|---|---:|---|
+| `paths` | 3 | Path relatif di dalam proyek diterima; path keluar (`../`, absolut luar) ditolak; `node_modules`/`.git` ditolak |
+| `syntax` | 3 | JS valid lolos & JS rusak ditolak dengan file+line; TS/TSX rusak ditolak bila TypeScript tersedia; file non-JS dilewati tanpa error palsu |
+| `parseErrors` | 2 | Pola tsc & vite dikenali, ANSI dibersihkan, hasil ter-dedupe; `ErrorStore.clearFile` hanya menghapus file terkait |
+| `plugin wiring + builder_write_file` | 4 | Empat tool terdaftar sebagai `builder_*`; write valid menulis file & membalas `{ok,path}`; write rusak ditolak (file lama utuh, error muncul lalu hilang setelah diperbaiki); write keluar proyek ditolak tanpa membuat file |
+| `builder_preview` | 3 | Server yang sudah jalan terdeteksi tanpa di-start; auto-start menjalankan script dev proyek fixture sungguhan dan server-nya menjawab HTTP; tanpa `package.json` membalas `running:false` + error yang jujur |
+| `builder_screenshot` | 2 | Tanpa browser di mesin: `ok:false` dengan penjelasan browser (bukan sukses palsu); `findBrowser` tidak pernah throw |
+| `hook shell → builder_get_errors` | 1 | Error `file(line,col): error TS…` dari output shell tercatat dan muncul di `builder_get_errors` |
+
+Semua test offline: server HTTP lokal sementara, direktori temp, dan mock
+`ctx` plugin V2 — tidak butuh API key, jaringan, maupun browser sungguhan.
+
+### Bug yang ketahuan test saat pengembangan
+
+Commit pertama sempat gagal 3 test karena opsi `jsx: undefined` diteruskan
+ke `ts.transpileModule`, yang melaporkannya sebagai error config pada
+file JS biasa. Diperbaiki dengan hanya mengirim opsi `jsx` untuk file
+`.tsx`/`.jsx` (lihat `checkWithTypeScript` di `src/syntax.ts`), setelah
+itu 18/18 lulus.
+
+## Verifikasi integrasi OpenCode asli
+
+```text
+$ opencode plugin list
+ID              VERSION  SOURCE
+builder         local    /root/builder
+ollama-nothink  local    /root/ollama-nothink
+otf             local    /root/otf
+```
+
+Plugin juga muncul di katalog Code Mode sesi yang sedang berjalan sebagai
+namespace `builder` dengan empat tool (`tools.builder.write_file`,
+`tools.builder.preview`, `tools.builder.screenshot`,
+`tools.builder.get_errors`) — skema input/output-nya sesuai definisi di
+`src/index.ts`.
+
+## Smoke test runtime (Bun.Transpiler aktif)
+
+Dipanggil langsung lewat tool asli dalam sesi OpenCode (root = `/root`):
+
+Pemanggilan:
+
+```js
+await tools.builder.get_errors({})
+await tools.builder.write_file({ path: "builder-smoke-invalid.js", content: "const = 1\n" })
+await tools.builder.write_file({ path: "../builder-smoke-escape.js", content: "const x = 1\n" })
+```
+
+Balasan nyata:
+
+```json
+{
+  "errs": { "ok": true, "errors": [] },
+  "bad": {
+    "ok": false,
+    "path": "builder-smoke-invalid.js",
+    "errors": [{ "file": "builder-smoke-invalid.js", "line": 1, "message": "Parse error" }]
+  },
+  "esc": {
+    "ok": false,
+    "path": "../builder-smoke-escape.js",
+    "error": "path di luar proyek: ../builder-smoke-escape.js"
+  }
+}
+```
+
+Kedua file percobaan terkonfirmasi tidak tercipta di disk.
+
+## Yang belum teruji end-to-end
+
+Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di
+mesin pengembangan awal karena tidak ada Chrome/Chromium terinstall di
+mesin itu (test-nya mengunci perilaku jujur saat browser tidak ada).
+Untuk memverifikasi manual: install `chromium`/`google-chrome`, jalankan
+proyek Vite apa pun, lalu minta model menjalankan
+`builder_preview` → `builder_screenshot` — file
+`<tmpdir>/builder-preview.png` harus tercipta dan gambarnya terlampir
+pada hasil tool.

@@ -1,0 +1,166 @@
+# Arsitektur Plugin Builder
+
+Halaman ini menjelaskan cara kerja internal builder — untuk yang mau
+mengutak-atik kodenya, bukan syarat pemakaian.
+
+## Peta modul
+
+```
+src/
+  index.ts       Registrasi plugin V2, 4 tool, hook shell, wiring state
+  errors.ts      Parser log → {file,line,message} + ErrorStore per sesi
+  paths.ts       Path-guard: tujuan write harus di dalam root proyek
+  syntax.ts      Cek syntax berlapis (Bun → TypeScript → vm.Script)
+  preview.ts     Probe HTTP, deteksi port/script, spawn dev server
+  screenshot.ts  Pencarian biner browser + Chrome headless --screenshot
+test/
+  builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
+```
+
+Plugin memakai API server V2 dari `@opencode/plugin`
+(`Plugin.define`, `ctx.tool.transform`, `ctx.tool.hook`,
+`ctx.location`). Tidak ada TUI part dan tidak ada RPC — sengaja, supaya
+plugin tetap sekecil mungkin.
+
+### Penamaan tool
+
+Tool didaftarkan dengan `editor.namespace({name: "builder", ...})` dan nama
+pendek (`write_file`, `preview`, `screenshot`, `get_errors`) dengan opsi
+`{namespace: "builder", codemode: true}`. Nama efektifnya menjadi
+`builder_write_file`, `builder_preview`, `builder_screenshot`, dan
+`builder_get_errors` untuk pemanggilan langsung model, serta
+`tools.builder.*` di dalam Code Mode.
+
+### Root proyek
+
+Root diambil dari `ctx.location.project.canonical`, fallback ke
+`ctx.location.directory`, lalu `process.cwd()`.
+
+## State per sesi
+
+State hidup di memori proses plugin (per lokasi proyek yang dimuat):
+
+- `ErrorStore` — peta error ter-dedupe (`file:line:message`, maks. 500),
+  daftar ≤20 file terakhir yang ditulis lewat builder, dan daftar error
+  yang ditampilkan `builder_get_errors` (maks. 20). File yang berhasil
+  ditulis ulang dibersihkan errornya.
+- `PreviewState` — child process dev server, port/url aktif, ring buffer
+  output server (8000 char terakhir), dan script yang dijalankan.
+
+Tidak ada state yang ditulis ke disk selain file target write itu sendiri
+dan PNG screenshot di direktori temp.
+
+## Alur tiap tool
+
+### builder_write_file
+
+```
+input ─► resolveInsideProject (paths.ts)
+           │ tolak: kosong / direktori / di luar root / node_modules / .git / symlink kabur
+           ▼
+         isCheckableFile? ──ya──► checkSyntax (syntax.ts)
+           │ tidak                 │ errors>0 → catat ke ErrorStore, return ok:false (TIDAK menulis)
+           ▼                       ▼ errors=0 / tidak diperiksa
+         tulis atomik: mkdir induk → <file>.builder-tmp-<pid>-<ts> → rename
+           ▼
+         clearFile(rel) + markWritten(rel) → {ok:true, path:rel}
+```
+
+### builder_preview
+
+```
+port = input ?? opsi previewPort ?? vite.config port ?? 5173
+probe GET http://127.0.0.1:<port>/ (timeout 900ms)
+  ├─ menjawab ─► {ok:true, running:true, started:false}
+  └─ tidak menjawab
+       ├─ autoStart=false ─► {ok:true, running:false}
+       ├─ tanpa script dev di package.json ─► {ok:false, running:false, error}
+       └─ spawn "<manager> run <script>" (detached, process-group sendiri)
+            └─ polling ≤ previewTimeoutMs:
+                 probe port awal + port dari output server ("localhost:NNNN")
+                 ├─ menjawab ─► {ok:true, running:true, started:true}
+                 └─ child mati / timeout ─► {ok:false, error + ekor output}
+```
+
+`detached: true` membuat child menjadi pemimpin process-group-nya.
+`stopPreview` membunuh satu grup (`process.kill(-pid, "SIGTERM")`), jadi
+yang mati adalah package manager **beserta** server di bawahnya — bukan
+npm-nya saja yang meninggalkan server yatim.
+
+### builder_screenshot
+
+```
+tanpa url absolut ─► ensurePreview (probe/auto-start) ─► base = url aktif
+resolveTargetUrl: url absolut http(s) | route relatif terhadap base
+findBrowser: opsi → env → PATH → path absolut umum
+  └─ tidak ketemu ─► {ok:false, error:"browser tidak ditemukan ..."}
+spawn browser --headless ... --screenshot=<tmpdir>/builder-preview.png <url>
+  ├─ kill setelah screenshotTimeoutMs / saat signal abort
+  └─ close ─► stat file: ada & >0 byte? ─► {ok:true,file} + file content
+                                       └► {ok:false, error + ekor stderr}
+```
+
+Hasil sukses dibalikkan sebagai `content` berisi dua part: teks JSON
+`{ok:true,file}` dan file content `{type:"file", uri:file://…, mime:"image/png"}`.
+`output` terstruktur `{ok, file}` menyertainya untuk pemanggil Code Mode.
+
+### builder_get_errors
+
+```
+1. parse buffer output preview ─► ErrorStore
+2. base preview ada & merespons? ─► untuk ≤10 file terakhir yang ditulis:
+     GET <base>/<file> → status ≥400 ─► parseErrors (fallback 1 baris HTTP)
+3. return {ok:true, errors: store.list(20)}
+```
+
+Sumber lain masuk lewat jalur lain: penolakan syntax `builder_write_file`
+langsung memanggil `store.add`, dan hook `execute.after` pada tool
+`shell`/`bash` mem-parse hasil perintah (status completed maupun error).
+
+## Parser error (errors.ts)
+
+`parseErrors(text, root?)` mengenali, per baris (ANSI dibersihkan dulu):
+
+| Pola | Contoh |
+|---|---|
+| tsc | `src/a.ts(3,5): error TS2322: pesan` |
+| Kolon | `src/b.js:10:3: pesan` / `src/b.ts:10: pesan` |
+| Stack trace | `at fn (src/x.ts:7:1)` — pesan memakai baris error generik terakhir |
+| Generik | baris mengandung `SyntaxError`, `Error:`, `error TS…`, `BUILD FAILED`, `failed to`, dll → `{file:"", line:0}` |
+
+Hasil ter-dedupe per `file:line:message`, diurut file→baris, dibatasi.
+Path dinormalkan menjadi relatif terhadap root proyek bila cocok.
+
+## Keputusan desain
+
+- **Fail-open untuk hook, fail-closed untuk write.** Hook shell tidak
+  boleh menggagalkan tool lain (error ditelan). Sebaliknya write menolak
+  file syntax-rusak secara sengaja: versi baik di disk lebih berharga
+  daripada file baru yang salah.
+- **Tidak ada klaim palsu.** Lapisan syntax yang tidak tersedia, browser
+  yang tidak ditemukan, dan preview yang tidak merespons semuanya
+  dilaporkan apa adanya lewat `ok:false` + `error`, bukan pesan sukses
+  karangan.
+- **Tanpa dependensi runtime.** Selain `@opencode/plugin` (disediakan
+  runtime OpenCode), plugin hanya memakai builtin Node/Bun
+  (`node:fs`, `node:child_process`, `node:vm`, fetch global). TypeScript
+  hanya devDependency untuk typecheck/test — di mesin pengguna, parser
+  TS diambil dari proyek target.
+- **Balasan sekecil mungkin.** Output sukses sengaja dieja persis
+  `{ok,path}` / `{ok,url,running}` / `{ok,file}` / `{ok,errors}`.
+  Metadata tambahan (via `metadata.builder`) tidak ikut ke konteks model.
+- **Respect `context.signal`.** Operasi fetch/spawn meneruskan
+  AbortSignal dari pemanggilan tool, jadi tombol stop sesi benar-benar
+  menghentikan probe, start server, dan screenshot yang sedang berjalan.
+
+## Batasan yang disadari
+
+- Screenshot bergantung pada biner Chrome/Chromium di mesin pengguna dan
+  pada dukungan gambar model/provider untuk benar-benar "terlihat".
+- Cek syntax tanpa Bun maupun TypeScript proyek hanya menjangkau JS polos
+  non-ESM; sisanya diserahkan ke probe Vite di `builder_get_errors`.
+- Probe Vite hanya memeriksa file yang ditulis lewat `builder_write_file`
+  pada sesi berjalan (bukan seluruh repo).
+- Server preview yang di-start plugin hidup selama proses plugin; bila
+  OpenCode dimatikan paksa (kill -9), server bisa tertinggal — matikan
+  manual dari port-nya (lihat troubleshooting).

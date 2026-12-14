@@ -1,0 +1,290 @@
+# Panduan Penggunaan Builder Tools
+
+Dokumentasi lengkap plugin **builder** untuk OpenCode. Ringkasannya ada di
+[README.md](../README.md); halaman ini menjelaskan tiap tool secara detail
+beserta contoh input/output nyata.
+
+## Daftar isi
+
+- [Sekilas: empat tool](#sekilas-empat-tool)
+- [builder_write_file](#builder_write_file--tulis-file-ui-dengan-validasi)
+- [builder_preview](#builder_preview--cek-dan-jalankan-preview)
+- [builder_screenshot](#builder_screenshot--mata-ai)
+- [builder_get_errors](#builder_get_errors--error-rapi-bukan-log-mentah)
+- [Workflow yang disarankan](#workflow-yang-disarankan)
+- [Contoh prompt untuk AI](#contoh-prompt-untuk-ai)
+
+## Sekilas: empat tool
+
+| Tool | Gunanya | Input | Output |
+|---|---|---|---|
+| `builder_write_file` | Menulis file UI/painter dengan validasi path + syntax | `{path, content}` | `{ok, path}` / `{ok:false, path, errors}` |
+| `builder_preview` | Mengecek preview jalan atau belum; menjalankan dev server bila mati | `{port?}` | `{ok, url, running, started?, error?}` |
+| `builder_screenshot` | Mengambil gambar preview yang sedang jalan | `{url?, route?}` | `{ok, file}` + gambar PNG |
+| `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
+
+Di dalam Code Mode, tool yang sama muncul sebagai `tools.builder.write_file`,
+`tools.builder.preview`, `tools.builder.screenshot`, dan
+`tools.builder.get_errors`.
+
+Prinsip semua tool: **balasan kecil selalu JSON `{ok: ...}`**. Berhasil atau
+gagal selalu dilaporkan lewat field itu — tool tidak pernah "sukses palsu"
+dan tidak pernah melempar error mentah ke model kecuali kegagalan tidak
+terduga di luar kendali plugin.
+
+---
+
+## `builder_write_file` — tulis file UI dengan validasi
+
+Pengganti tool `write` bawaan untuk file UI/painter. Tool bawaan menulis apa
+pun tanpa pemeriksaan; tool ini menolak menulis file rusak.
+
+### Input
+
+```json
+{ "path": "src/painter.js", "content": "export const x = 1\n" }
+```
+
+- `path` — path file. Relatif di-resolve terhadap root proyek; absolut
+  diterima **hanya bila** masih di dalam root proyek.
+- `content` — isi file lengkap (selalu tulis file utuh, bukan potongan).
+
+### Output sukses
+
+```json
+{"ok":true,"path":"src/painter.js"}
+```
+
+### Output gagal — syntax rusak
+
+File **tidak ditulis sama sekali** (versi terakhir yang baik tetap utuh),
+dan error syntax dikembalikan terstruktur:
+
+```json
+{
+  "ok": false,
+  "path": "src/painter.js",
+  "errors": [
+    { "file": "src/painter.js", "line": 1, "message": "Parse error" }
+  ]
+}
+```
+
+Perbaiki `content` berdasarkan `message`, lalu panggil lagi. Error ini juga
+tersimpan, jadi muncul di `builder_get_errors` sampai file-nya berhasil
+ditulis ulang.
+
+### Output gagal — path tidak valid
+
+```json
+{"ok":false,"path":"../jahat.js","error":"path di luar proyek: ../jahat.js"}
+```
+
+Path di luar proyek, path yang berakhiran `/` (direktori), serta path yang
+mengandung segmen `node_modules` atau `.git` ditolak. Symlink yang
+mengarah keluar proyek juga ditolak (realpath direktori induk dicek).
+
+### Lapisan cek syntax
+
+Tidak semua lingkungan punya parser. Lapisan dicoba berurutan, dan lapisan
+yang tidak tersedia menghasilkan status *tidak diperiksa* — bukan tebakan:
+
+1. **`Bun.Transpiler`** — bila runtime OpenCode menyediakan Bun (kasus
+   normal saat menjalankan OpenCode). Mendukung JS/TS/JSX/TSX.
+2. **TypeScript milik proyek** — `node_modules/typescript` proyek, memakai
+   `transpileModule` dengan `reportDiagnostics` saja: hanya syntax, tanpa
+   typecheck penuh dan tanpa emit. Jadi tidak ada false-positive dari
+   error tipe/gaya kode.
+3. **`vm.Script`** — hanya untuk JS polos non-ESM. File JS ber-`import`/
+   `export` statis dilewati (*tidak diperiksa*) daripada salah dilaporkan
+   rusak.
+
+File non-JS (`.html`, `.css`, `.json`, dll) dilewati tanpa cek.
+
+### HMR
+
+Tidak ada tombol "trigger HMR" khusus: menulis file ke filesystem-lah yang
+memicu watcher dev server (Vite) melakukan HMR. Penulisan dilakukan atomik
+(file temp per proses → `rename`), supaya watcher tidak pernah membaca file
+setengah jadi. Karena validasi terjadi *sebelum* tulis, HMR tidak pernah
+menerima syntax rusak dari tool ini.
+
+---
+
+## `builder_preview` — cek dan jalankan preview
+
+Input: `{ "port": 5173 }` — `port` opsional (integer 1–65535).
+
+Port ditentukan dengan urutan: input tool → opsi plugin `previewPort` →
+`server.port` di `vite.config.*` proyek → **5173**.
+
+### Output: server sudah jalan
+
+```json
+{"ok":true,"url":"http://127.0.0.1:5173/","running":true,"started":false}
+```
+
+Server yang menjawab HTTP (status apa pun) dianggap jalan dan tidak
+di-start ulang.
+
+### Output: server mati lalu di-start otomatis
+
+Kurang lebih:
+
+```json
+{"ok":true,"url":"http://127.0.0.1:5173/","running":true,"started":true}
+```
+
+Cara auto-start:
+
+1. Baca `package.json`, pilih script pertama yang ada dari urutan
+   `dev` → `start` → `preview`.
+2. Package manager dideteksi dari lockfile: `pnpm-lock.yaml` → pnpm,
+   `yarn.lock` → yarn, `bun.lock`/`bun.lockb` → bun, selain itu npm.
+3. Jalankan `<manager> run <script>` di background dari root proyek
+   (`BROWSER=none`), outputnya di-buffer plugin (maksimum 8000 char terakhir).
+4. Polling sampai server merespons (batas: opsi `previewTimeoutMs`,
+   default 15000). Port aktual juga dibaca dari output server
+   (`localhost:NNNN`), jadi bila Vite menggeser port karena bentrok,
+   `url` yang dibalas tetap port yang benar.
+
+Server yang di-start plugin dimatikan (satu process-group) saat plugin
+unload. Perilaku ini bisa dimatikan dengan opsi `autoStart:false` —
+`builder_preview` lalu hanya mengecek.
+
+### Output gagal
+
+```json
+{
+  "ok": false,
+  "url": "http://127.0.0.1:5173/",
+  "running": false,
+  "started": false,
+  "error": "server tidak jalan dan tidak ada script dev/start/preview di package.json untuk di-start"
+}
+```
+
+Kegagalan lain (server crash saat start, timeout) memakai pola yang sama,
+dengan pesan yang menyertakan ekor output server.
+
+> Catatan: plugin **tidak** menginstall dependensi proyek. Jalankan
+> `npm install` (atau setara) di proyek UI-nya dulu bila `node_modules`
+> belum ada.
+
+---
+
+## `builder_screenshot` — mata AI
+
+Input (semua opsional):
+
+```json
+{ "route": "/canvas" }
+```
+
+- `url` — URL absolut `http://`/`https://`, atau route relatif seperti
+  `/canvas` (diperlakukan sebagai route terhadap preview).
+- `route` — route pada preview yang sedang jalan, mis. `/canvas`.
+  Diabaikan bila `url` diberikan.
+
+Bila `url` tidak diberikan, preview dipastikan jalan dulu (probe, lalu
+auto-start bila opsi `autoStart` aktif). Hasilnya disimpan menimpa di
+`<tmpdir>/builder-preview.png` dan dibalikkan sebagai **file content**
+(`image/png`, nama `preview.png`) di samping teks JSON:
+
+```json
+{"ok":true,"file":"/tmp/builder-preview.png"}
+```
+
+Model vision menerima gambarnya langsung; tulisannya tetap ada sebagai
+bukti path file. Model teks saja tetap menerima path file tersebut
+(gambar tidak akan terlihat oleh model non-multimodal maupun provider
+yang menolak gambar — itu batasan provider, bukan plugin).
+
+### Cara pengambilan gambar
+
+Chrome/Chromium headless dengan flag:
+
+```
+--headless --disable-gpu --no-sandbox --hide-scrollbars
+--window-size=<lebar>,<tinggi> --virtual-time-budget=5000
+--screenshot=<file> <url>
+```
+
+`--virtual-time-budget` memberi halaman SPA waktu virtual untuk render
+sebelum gambar diambil. Biner browser dicari dari:
+
+1. Opsi plugin `browserPath`.
+2. Env `BUILDER_BROWSER`, lalu `CHROME_PATH`.
+3. Nama umum di `PATH`: `chromium`, `chromium-browser`, `google-chrome`,
+   `google-chrome-stable`, `google-chrome-unstable`, `chrome`,
+   `microsoft-edge*`, `brave-browser`.
+4. Path absolut umum (`/usr/bin/chromium`, `/usr/bin/google-chrome`, …,
+   app bundle macOS).
+
+Tidak ada browser = balasan jujur:
+
+```json
+{"ok":false,"file":"/tmp/builder-preview.png","error":"browser tidak ditemukan (cari chromium/google-chrome di PATH). Install chromium, atau set opsi browserPath / env BUILDER_BROWSER"}
+```
+
+---
+
+## `builder_get_errors` — error rapi, bukan log mentah
+
+Input: `{}` → Output:
+
+```json
+{
+  "ok": true,
+  "errors": [
+    { "file": "src/painter.ts", "line": 7, "message": "error TS1000: ..." }
+  ]
+}
+```
+
+Maksimal 20 error, ter-dedupe, urut file lalu baris. Sumbernya digabung:
+
+1. **Validasi `builder_write_file`** — syntax error yang membuat write
+   ditolak di sesi ini. Hilang otomatis setelah file berhasil ditulis ulang.
+2. **Hook tool `shell`/`bash`** — output perintah shell (mis. build gagal)
+   di-parse pola `file:line:col`, `file(line,col): error TS…:`, dan baris
+   error generiknya.
+3. **Buffer output server preview** yang di-start plugin ini.
+4. **Probe Vite** — untuk sampai 10 file terakhir yang ditulis, plugin
+   meminta transform-nya ke dev server (`GET /<file>`); balasan HTTP error
+   dari Vite di-parse menjadi error terstruktur. Sumber ini yang menangkap
+   error TS/JSX yang lolos dari cek syntax sisi plugin.
+
+Jadi alur debugging normal cukup: `builder_get_errors` → perbaiki dengan
+`builder_write_file` → ulangi. Tidak perlu lagi menggali log `bash` yang
+panjang — itu memang sumber token yang menguap.
+
+---
+
+## Workflow yang disarankan
+
+Loop kerja UI/painter yang hemat token:
+
+1. `builder_write_file` — tulis/perbarui file UI (tervalidasi).
+2. `builder_preview` — pastikan preview hidup (sekali per sesi biasanya cukup).
+3. `builder_screenshot` — ambil gambar route yang diubah; **lihat** hasilnya.
+4. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
+5. Kembali ke langkah 1.
+
+Tidak perlu menebak port, perintah `vite`, atau isi layar dari kode.
+
+## Contoh prompt untuk AI
+
+```text
+Pakai builder_write_file untuk menulis src/canvas.ts (kanvas painter +
+toolbar). Lalu builder_preview, dan builder_screenshot route /canvas.
+Tampilkan hasilnya dan perbaiki sendiri bila ada error dari
+builder_get_errors sampai screenshot-nya benar.
+```
+
+Atau untuk perbaikan cepat:
+
+```text
+Cek builder_get_errors, perbaiki file yang disebut, tulis ulang pakai
+builder_write_file, lalu screenshot lagi sampai bersih.
+```

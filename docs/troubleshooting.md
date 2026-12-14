@@ -1,0 +1,115 @@
+# Troubleshooting Builder
+
+## Plugin tidak muncul
+
+**Gejala:** `opencode plugin list` tidak menampilkan `builder`, atau tool
+`builder_*` tidak ada di sesi.
+
+Penyebab paling mungkin, urut cek:
+
+1. Path di config salah atau folder clone tidak berisi `package.json` +
+   `src/index.ts`. Path di JSON harus absolut (tidak mengenal `~`).
+2. Plugin baru dimuat setelah `/reload` atau sesi baru — config berubah
+   live, pemuatan plugin tidak.
+3. Folder yang sama terdaftar dua kali (config + direktori plugins).
+   Pilih satu cara; dobel = hook berjalan dua kali.
+4. Lihat log server: `~/.local/share/opencode/log/opencode.log`, cari
+   baris `loading plugin` dan nama `builder` di sekitar waktu error.
+
+## builder_screenshot: "browser tidak ditemukan"
+
+Balasan `ok:false` dengan error berisi kalimat itu berarti tidak ada biner
+Chromium/Chrome yang ketemu. Perbaiki salah satu:
+
+- Install browser: `chromium`, `google-chrome`, `microsoft-edge`, dll.
+- Set opsi plugin secara absolut:
+
+  ```jsonc
+  { "package": "/path/ke/builder", "options": { "browserPath": "/usr/bin/chromium" } }
+  ```
+
+- Atau lewat env sebelum menjalankan OpenCode: `BUILDER_BROWSER=/usr/bin/chromium`
+  (atau `CHROME_PATH=...`).
+
+Di Termux/Android, Chrome desktop tidak tersedia — screenshot memang tidak
+akan jalan di sana; tiga tool lain tetap berfungsi.
+
+## Screenshot berhasil tapi gambar kosong/putih
+
+- **Route salah.** Kalau `route` tidak cocok dengan route aplikasi SPA,
+  server dev bisa menjawab fallback `index.html` untuk semua path — gambar
+  yang diambil adalah halaman awal, bukan route yang dimaksud. Pakai
+  `url` absolut untuk memastikan.
+- **SPA belum sempat render.** `--virtual-time-budget=5000` memberi waktu
+  virtual 5 detik; halaman yang menunggu jaringan eksternal/font besar
+  kadang tetap kosong. Sederhanakan ketergantungan halaman, lalu ambil lagi.
+- **Model tidak bisa melihat gambar.** Model teks saja atau provider yang
+  menolak input gambar akan menerima teks/ringkasan saja. File PNG-nya
+  tetap ada di path yang dibalas (`<tmpdir>/builder-preview.png`) dan bisa
+  dibuka dengan tool `read` bawaan.
+
+## builder_preview: "tidak ada script dev/start/preview"
+
+`package.json` proyek tidak punya ketiga script itu, atau `package.json`
+tidak terbaca (folder bukan root proyek). Periksa:
+
+- OpenCode dibuka dari root proyek yang benar (bukan subfolder di luar
+  jangkauan deteksi proyek).
+- Script dev memang ada, mis. `"dev": "vite"`.
+
+## builder_preview: server tidak merespons dalam batas waktu
+
+Pesan error menyertakan ekor output server. Penyebab umum:
+
+- Dependensi proyek belum terinstall → jalankan `npm install` (atau
+  padanannya) di proyek dulu. Plugin sengaja tidak menginstall apa pun.
+- Port yang diminta sudah dipakai proses lain yang bukan dev server
+  (probe akan *menjawab* proses itu dan menganggapnya preview jalan —
+  beri `port` lain ke tool, atau cocokkan dengan port vite.config).
+- Server crash saat start → pola errornya ada di buffer output; panggil
+  `builder_get_errors` untuk versi terfilternya, atau jalankan script dev
+  manual lewat shell untuk melihat log penuh.
+- Server lambat start → naikkan `previewTimeoutMs`.
+
+## Syntax check terasa tidak memeriksa (file TS/JSX lolos padahal rusak)
+
+Cek syntax berlapis: Bun.Transpiler (runtime OpenCode) → TypeScript
+proyek → vm.Script (JS polos saja). Bila ketiganya tidak tersedia untuk
+file itu, hasilnya *tidak diperiksa* dan file tetap ditulis — itu
+perilaku yang disengaja agar tidak ada error palsu.
+
+Obatnya: install TypeScript di proyek target (`npm i -D typescript`),
+atau andalkan probe Vite di `builder_get_errors` yang menangkap error
+transform dev server untuk file yang baru ditulis.
+
+## get_errors kosong padahal build gagal
+
+- Parser mengenali pola `file:line`, `file(line,col): error TS…`, stack
+  trace, dan kata kunci error umum. Output build yang tidak memuat
+  lokasi file hanya menghasilkan error generik `{file:"",line:0}`.
+- Error yang hanya muncul di browser (runtime error JavaScript di
+  halaman) tidak terlihat oleh plugin — tidak ada browser yang
+  mengawasi konsol. Screenshot + get_errors mencakup error build/syntax,
+  bukan semua runtime error halaman.
+- Error dari perintah yang dijalankan manual di TUI (`!npm run build`)
+  tidak lewat tool `shell` model, jadi tidak masuk hook. Jalankan build
+  lewat model (tool shell) supaya tercatat.
+
+## Dev server tertinggal setelah sesi selesai
+
+Normalnya server yang di-start plugin dimatikan saat plugin unload
+(seluruh process-group). Bila OpenCode dimatikan paksa (`kill -9`),
+server bisa tertinggal. Matikan manual dari port-nya, mis.:
+
+```bash
+ss -ltnp | grep 5173        # cari PID (Linux)
+kill <pid>
+```
+
+## Dua tool builder terasa lambat
+
+- `builder_preview` pertama kali setelah server mati memang menunggu
+  server selesai start (maksimum `previewTimeoutMs`). Berikutnya hanya
+  probe cepat.
+- `builder_screenshot` meluncurkan browser headless baru tiap panggilan;
+  jeda beberapa detik per gambar adalah hal normal.

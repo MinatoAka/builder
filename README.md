@@ -55,7 +55,42 @@ Sumbernya digabung dan ter-dedupe (maksimal 20):
 
 File yang berhasil ditulis ulang bersih otomatis hilang dari daftar.
 
+## Dokumentasi
+
+Dokumentasi lengkap ada di folder [`docs/`](docs/):
+
+- [Panduan Penggunaan](docs/panduan-penggunaan.md) — detail tiap tool, contoh input/output, workflow, contoh prompt
+- [Konfigurasi](docs/konfigurasi.md) — cara daftar plugin, semua opsi, env, mematikan per proyek
+- [Arsitektur](docs/arsitektur.md) — peta modul, alur tiap tool, keputusan desain
+- [Troubleshooting](docs/troubleshooting.md) — gejala dan perbaikan umum
+- [Hasil Test & Verifikasi](docs/hasil-test.md) — bukti test otomatis dan smoke test runtime
+
 ## Instalasi
+
+### Cara 1 — installer satu perintah (disarankan)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/builder/main/install.sh | sh
+```
+
+Yang dilakukan installer:
+
+1. Men-clone repo ini (branch `main`) ke `~/.config/opencode/plugins/builder` — mengikuti `$XDG_CONFIG_HOME` bila diset.
+2. Folder itu otomatis ditemukan OpenCode setiap startup, jadi **tidak perlu edit config sama sekali**.
+3. Tidak menjalankan `npm install` apa pun (modul `@opencode/plugin` disediakan runtime OpenCode), dan mengecek apakah browser untuk screenshot tersedia.
+4. Menjalankan installer lagi akan fast-forward pull ke versi terbaru.
+
+Didukung di Linux, macOS, dan Termux. Di Windows pakai WSL2 untuk cara ini, atau langsung ke Cara 2.
+
+Uninstall lewat installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/builder/main/install.sh | sh -s -- --uninstall
+```
+
+Variabel installer yang tersedia: `BUILDER_DIR` (tujuan, default `<config>/opencode/plugins/builder`), `BUILDER_REF` (branch/tag, default `main`), `BUILDER_REPO_URL`. Setelah memasang, verifikasi dengan `opencode plugin list` — harus muncul baris `builder`.
+
+### Cara 2 — clone manual + daftarkan di config
 
 ```bash
 git clone https://github.com/MinatoAka/builder.git ~/builder
