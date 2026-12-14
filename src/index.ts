@@ -1,0 +1,384 @@
+import { Plugin } from "@opencode/plugin"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { pathToFileURL } from "node:url"
+import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.ts"
+import { resolveInsideProject } from "./paths.ts"
+import { isCheckableFile, checkSyntax } from "./syntax.ts"
+import { ensurePreview, probe, stopPreview, type PreviewState } from "./preview.ts"
+import { takeScreenshot } from "./screenshot.ts"
+
+// Builder tools: tool khusus UI/painter supaya AI tidak menebak-nebak.
+// Semua tool mengembalikan { ok, ... } JSON kecil — bukan log mentah.
+
+export interface BuilderOptions {
+  enabled: boolean
+  autoStart: boolean
+  previewPort?: number
+  previewTimeoutMs: number
+  browserPath?: string
+  screenshotWidth: number
+  screenshotHeight: number
+  screenshotTimeoutMs: number
+}
+
+export function resolveOptions(raw: Record<string, unknown> | undefined): BuilderOptions {
+  const o = raw ?? {}
+  const num = (v: unknown, dflt: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : dflt)
+  const port = typeof o.previewPort === "number" && o.previewPort >= 1 && o.previewPort <= 65535 ? o.previewPort : undefined
+  return {
+    enabled: o.enabled !== false,
+    autoStart: o.autoStart !== false,
+    previewPort: port,
+    previewTimeoutMs: num(o.previewTimeoutMs, 15000),
+    browserPath: typeof o.browserPath === "string" && o.browserPath.trim() ? o.browserPath.trim() : undefined,
+    screenshotWidth: num(o.screenshotWidth, 1280),
+    screenshotHeight: num(o.screenshotHeight, 800),
+    screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
+  }
+}
+
+interface State {
+  root: string
+  options: BuilderOptions
+  store: ErrorStore
+  preview: PreviewState
+}
+
+function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
+  return { output, content: JSON.stringify(output), metadata: metadata ? { builder: metadata } : undefined }
+}
+
+function resultText(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return undefined
+  const r = result as { output?: unknown; content?: unknown }
+  if (typeof r.output === "string") return r.output
+  if (typeof r.content === "string") return r.content
+  if (Array.isArray(r.content)) {
+    const texts = r.content.filter(
+      (p): p is { type: "text"; text: string } =>
+        !!p && typeof p === "object" && (p as { type?: unknown }).type === "text" && typeof (p as { text?: unknown }).text === "string",
+    )
+    if (texts.length > 0) return texts.map((p) => p.text).join("\n")
+  }
+  return undefined
+}
+
+async function fetchText(url: string, timeoutMs: number): Promise<{ status: number; text: string } | undefined> {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, { signal: ctl.signal })
+    return { status: res.status, text: await res.text() }
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Selalu pastikan preview: untuk screenshot/get_errors yang butuh server hidup. */
+async function ensureUp(state: State, port: number | undefined, signal?: AbortSignal) {
+  return ensurePreview({
+    root: state.root,
+    port: port ?? state.options.previewPort,
+    timeoutMs: state.options.previewTimeoutMs,
+    autoStart: state.options.autoStart,
+    state: state.preview,
+    signal,
+  })
+}
+
+function resolveTargetUrl(state: State, input: { url?: string; route?: string }, base: string): string | undefined {
+  const rawUrl = input.url?.trim()
+  const rawRoute = input.route?.trim()
+  if (rawUrl) {
+    try {
+      const u = new URL(rawUrl)
+      if (u.protocol === "http:" || u.protocol === "https:") return u.href
+      return undefined
+    } catch {
+      // bukan URL absolut — anggap route relatif terhadap base
+      return joinRoute(base, rawUrl)
+    }
+  }
+  if (rawRoute) return joinRoute(base, rawRoute)
+  return base
+}
+
+function joinRoute(base: string, route: string): string {
+  const origin = new URL(base)
+  const clean = "/" + route.replace(/^\/+/, "")
+  return origin.origin + clean
+}
+
+const errorItemSchema = {
+  type: "object",
+  properties: {
+    file: { type: "string" },
+    line: { type: "number" },
+    message: { type: "string" },
+  },
+  required: ["file", "line", "message"],
+  additionalProperties: false,
+}
+
+function buildTools(state: State) {
+  const { root, options, store } = state
+
+  const writeFile = async (input: any, ctx: any) => {
+    const inputPath = typeof input?.path === "string" ? input.path : ""
+    const content = typeof input?.content === "string" ? input.content : undefined
+    if (content === undefined) return jsonResult({ ok: false, path: inputPath, error: "content harus string" })
+
+    const resolved = resolveInsideProject(root, inputPath)
+    if (!resolved.ok) return jsonResult({ ok: false, path: inputPath, error: resolved.error })
+
+    // Validasi syntax dulu: file rusak tidak ditulis, versi terakhir yang baik tetap utuh.
+    let syntaxVia = "skipped-non-js"
+    if (isCheckableFile(resolved.rel)) {
+      const syntax = checkSyntax(content, resolved.rel, root)
+      syntaxVia = syntax.via
+      if (syntax.checked && syntax.errors.length > 0) {
+        store.add(syntax.errors, [resolved.rel])
+        return jsonResult(
+          { ok: false, path: resolved.rel, errors: syntax.errors },
+          { syntaxVia, checked: true },
+        )
+      }
+    }
+
+    try {
+      fs.mkdirSync(path.dirname(resolved.abs), { recursive: true })
+      const tmp = `${resolved.abs}.builder-tmp-${process.pid}-${Date.now()}`
+      fs.writeFileSync(tmp, content, "utf8")
+      fs.renameSync(tmp, resolved.abs)
+    } catch (err) {
+      return jsonResult({ ok: false, path: resolved.rel, error: `gagal tulis file: ${(err as Error).message}` })
+    }
+
+    // Menulis ke filesystem memicu watcher/HMR dev server dengan sendirinya.
+    store.clearFile(resolved.rel)
+    store.markWritten(resolved.rel)
+    void ctx?.signal
+    return jsonResult({ ok: true, path: resolved.rel }, { syntaxVia, bytes: Buffer.byteLength(content) })
+  }
+
+  const preview = async (input: any, ctx: any) => {
+    const port = typeof input?.port === "number" ? input.port : undefined
+    const r = await ensureUp(state, port, ctx?.signal)
+    const output: Record<string, unknown> = { ok: r.ok, url: r.url, running: r.running }
+    if (r.started !== undefined) output.started = r.started
+    if (r.error) output.error = r.error
+    return jsonResult(output, { script: state.preview.script })
+  }
+
+  const screenshot = async (input: any, ctx: any) => {
+    let base = state.preview.url
+    if (!input?.url?.trim()) {
+      const up = await ensureUp(state, undefined, ctx?.signal)
+      if (!up.running) {
+        return jsonResult({
+          ok: false,
+          file: "",
+          error: up.error ?? "preview tidak jalan — panggil builder_preview dulu",
+        })
+      }
+      base = up.url
+    }
+    const target = resolveTargetUrl(state, input ?? {}, base ?? "http://127.0.0.1:5173/")
+    if (!target) return jsonResult({ ok: false, file: "", error: "url harus http/https atau route relatif" })
+
+    const outFile = path.join(os.tmpdir(), "builder-preview.png")
+    const r = await takeScreenshot({
+      url: target,
+      outFile,
+      width: options.screenshotWidth,
+      height: options.screenshotHeight,
+      timeoutMs: options.screenshotTimeoutMs,
+      browserPath: options.browserPath,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return jsonResult({ ok: false, file: outFile, error: r.error })
+    return {
+      output: { ok: true, file: r.file },
+      content: [
+        { type: "text" as const, text: JSON.stringify({ ok: true, file: r.file }) },
+        { type: "file" as const, uri: pathToFileURL(r.file).href, mime: "image/png", name: "preview.png" },
+      ],
+      metadata: { builder: { url: target } },
+    }
+  }
+
+  const getErrors = async (input: any, ctx: any) => {
+    void input
+    void ctx?.signal
+    // 1) output server preview yang ter-buffer plugin
+    if (state.preview.output) store.add(parseErrors(state.preview.output, root))
+    // 2) probe vite: minta transform file terakhir yang ditulis — vite balas error bila ada
+    const base = state.preview.url
+    if (base && (await probe(base, 900))) {
+      for (const rel of store.recent().slice(-10)) {
+        const got = await fetchText(`${base.replace(/\/$/, "")}/${rel}`, 1500)
+        if (!got || got.status < 400) continue
+        const parsed = parseErrors(got.text, root)
+        store.add(
+          parsed.length
+            ? parsed
+            : [{ file: rel, line: 0, message: cleanAnsi(got.text).replace(/\s+/g, " ").trim().slice(0, 300) || `HTTP ${got.status}` }],
+          [rel],
+        )
+      }
+    }
+    return jsonResult({ ok: true, errors: store.list(20) })
+  }
+
+  return { writeFile, preview, screenshot, getErrors }
+}
+
+export default Plugin.define({
+  id: "builder",
+  async setup(ctx) {
+    const options = resolveOptions(ctx.options as Record<string, unknown> | undefined)
+    const loc = ctx.location as any
+    const root: string = loc?.project?.canonical ?? loc?.directory ?? process.cwd()
+    const state: State = {
+      root: String(root),
+      options,
+      store: new ErrorStore(),
+      preview: { output: "" },
+    }
+
+    console.log(`[builder] aktif (root=${state.root}, autoStart=${options.autoStart})`)
+    if (!options.enabled) return
+
+    const tools = buildTools(state)
+
+    await ctx.tool.transform((editor) => {
+      editor.namespace({
+        name: "builder",
+        description: "Builder tools for UI files: validated write, preview check/start, screenshot, filtered errors",
+      })
+      editor.add({
+        name: "write_file",
+        description:
+          "Write a UI/painter file inside the project after path and JS/TS syntax validation. Prefer this over generic write for UI code.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "File path inside the project (relative or absolute)" },
+            content: { type: "string", description: "Full file content" },
+          },
+          required: ["path", "content"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            path: { type: "string" },
+            errors: { type: "array", items: errorItemSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "path"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.writeFile,
+      })
+      editor.add({
+        name: "preview",
+        description:
+          "Check the dev preview server, starting it from package.json when it is not running. Returns its URL.",
+        input: {
+          type: "object",
+          properties: {
+            port: { type: "integer", minimum: 1, maximum: 65535, description: "Port to check (default: config/5173)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            url: { type: "string" },
+            running: { type: "boolean" },
+            started: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "url", "running"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.preview,
+      })
+      editor.add({
+        name: "screenshot",
+        description:
+          "Take a PNG screenshot of the running preview (optionally a route) and return the image so the model can see the UI.",
+        input: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "Absolute http(s) URL, or a route like /canvas" },
+            route: { type: "string", description: "Route on the preview server, e.g. /canvas (ignored if url given)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            file: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.screenshot,
+      })
+      editor.add({
+        name: "get_errors",
+        description:
+          "Get current build/syntax/runtime errors as a short filtered list {file,line,message} instead of raw logs.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            errors: { type: "array", items: errorItemSchema },
+          },
+          required: ["ok", "errors"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.getErrors,
+      })
+    })
+
+    // Tangkap error dari tool shell (mis. npm run build) untuk builder_get_errors.
+    try {
+      if (typeof ctx.tool.hook === "function") {
+        await ctx.tool.hook("execute.after", (event: any) => {
+          try {
+            if (event.tool !== "shell" && event.tool !== "bash") return
+            const text =
+              event.status === "completed"
+                ? resultText(event.result)
+                : event.error?.message
+            if (!text) return
+            const parsed = parseErrors(text, state.root)
+            if (parsed.length) state.store.add(parsed)
+          } catch {
+            // hook tidak boleh menggagalkan tool call lain
+          }
+        })
+      }
+    } catch (err) {
+      console.error("[builder] pendaftaran hook shell dilewati:", err)
+    }
+
+    return () => stopPreview(state.preview)
+  },
+})

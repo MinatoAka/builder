@@ -1,0 +1,147 @@
+import * as fs from "node:fs"
+import * as path from "node:path"
+import { spawn } from "node:child_process"
+
+export interface ScreenshotOptions {
+  url: string
+  outFile: string
+  width: number
+  height: number
+  timeoutMs: number
+  browserPath?: string
+  signal?: AbortSignal
+}
+
+export type ScreenshotResult = { ok: true; file: string } | { ok: false; error: string }
+
+const BROWSER_NAMES = [
+  "chromium",
+  "chromium-browser",
+  "google-chrome",
+  "google-chrome-stable",
+  "google-chrome-unstable",
+  "chrome",
+  "microsoft-edge",
+  "microsoft-edge-stable",
+  "brave-browser",
+]
+
+const BROWSER_ABSPATHS = [
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/microsoft-edge",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+]
+
+function isExecutable(p: string): boolean {
+  try {
+    fs.accessSync(p, fs.constants.X_OK)
+    return fs.statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** Cari biner browser: opsi plugin → env → PATH → path absolut umum. */
+export function findBrowser(explicit?: string): string | undefined {
+  const candidates: string[] = []
+  if (explicit?.trim()) candidates.push(explicit.trim())
+  const envPath = process.env.BUILDER_BROWSER || process.env.CHROME_PATH
+  if (envPath?.trim()) candidates.push(envPath.trim())
+
+  for (const c of candidates) {
+    if (c.includes(path.sep) || c.includes("/")) {
+      if (isExecutable(c)) return c
+    } else if (isExecutable(c)) {
+      return c
+    }
+  }
+
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
+  for (const name of BROWSER_NAMES) {
+    for (const dir of dirs) {
+      const p = path.join(dir, name)
+      if (isExecutable(p)) return p
+    }
+  }
+  for (const p of BROWSER_ABSPATHS) {
+    if (isExecutable(p)) return p
+  }
+  return undefined
+}
+
+/**
+ * Ambil screenshot via Chrome/Chromium headless (`--screenshot`).
+ * Tanpa dependensi npm/browser download — cukup browser terinstall di mesin.
+ */
+export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResult> {
+  const browser = findBrowser(opts.browserPath)
+  if (!browser) {
+    return Promise.resolve({
+      ok: false,
+      error:
+        "browser tidak ditemukan (cari chromium/google-chrome di PATH). Install chromium, atau set opsi browserPath / env BUILDER_BROWSER",
+    })
+  }
+
+  fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
+
+  const args = [
+    "--headless",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--hide-scrollbars",
+    `--window-size=${opts.width},${opts.height}`,
+    "--virtual-time-budget=5000",
+    `--screenshot=${opts.outFile}`,
+    opts.url,
+  ]
+
+  return new Promise((resolve) => {
+    let settled = false
+    let stderr = ""
+    const finish = (r: ScreenshotResult) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (opts.signal) opts.signal.removeEventListener("abort", onAbort)
+      resolve(r)
+    }
+    const child = spawn(browser, args, { stdio: ["ignore", "ignore", "pipe"] })
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL")
+      } catch {}
+      finish({ ok: false, error: `browser timeout setelah ${opts.timeoutMs}ms` })
+    }, opts.timeoutMs)
+    timer.unref?.()
+    const onAbort = () => {
+      try {
+        child.kill("SIGKILL")
+      } catch {}
+      finish({ ok: false, error: "dibatalkan" })
+    }
+    if (opts.signal) {
+      if (opts.signal.aborted) return onAbort()
+      opts.signal.addEventListener("abort", onAbort, { once: true })
+    }
+    child.stderr?.on("data", (d) => {
+      stderr = (stderr + String(d)).slice(-2000)
+    })
+    child.on("error", (err) => finish({ ok: false, error: `gagal menjalankan browser: ${err.message}` }))
+    child.on("close", (code) => {
+      try {
+        const st = fs.statSync(opts.outFile)
+        if (st.isFile() && st.size > 0) return finish({ ok: true, file: opts.outFile })
+      } catch {}
+      const tail = stderr.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 300)
+      finish({
+        ok: false,
+        error: `browser keluar tanpa menghasilkan gambar (exit ${code})${tail ? ` — ${tail}` : ""}`,
+      })
+    })
+  })
+}

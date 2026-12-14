@@ -1,0 +1,25 @@
+{
+  "name": "opencode-builder",
+  "version": "0.1.0",
+  "description": "Builder tools untuk OpenCode: tulis file UI dengan validasi, cek/auto-start preview, screenshot mata AI, dan error rapi terfilter.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test test/builder.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
