@@ -49,6 +49,20 @@ pendek (`write_file`, `preview`, `screenshot`, `get_errors`) dengan opsi
 Root diambil dari `ctx.location.project.canonical`, fallback ke
 `ctx.location.directory`, lalu `process.cwd()`.
 
+### Visibilitas per grup (auto-hide)
+
+Tool inti (`write_file`, `preview`, `screenshot`, `get_errors`,
+`list_files`, `check_painter`, `set_route`, `set_theme`) selalu tampil.
+Grup sisanya — build (`build_web`, `build_apk`), audit (sembilan
+`audit_*`), clean (`builder_clean`) — hanya tampil bila grupnya aktif
+per sesi: terdeteksi dari pesan user terakhir di hook `context`
+(`detectBuilderGroups`), sudah pernah terdeteksi sebelumnya di sesi
+yang sama (memori proses + storage plugin), `forceOn: true`, atau
+`autoHide: false` (hook tidak didaftarkan sama sekali). Plugin yang
+lebih tua dari gambaran ini dulu selalu menampilkan ke-20 tool;
+sejak v0.7.0 skema yang tidak relevan dengan tugas berjalan tidak
+ikut terkirim.
+
 ## State per sesi
 
 State hidup di memori proses plugin (per lokasi proyek yang dimuat):

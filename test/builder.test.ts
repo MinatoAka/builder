@@ -43,9 +43,22 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   const defs = new Map<string, any>()
   let namespace: any
   const hooks: Record<string, any> = {}
+  const storageData = new Map<string, unknown>()
   const ctx: any = {
     options,
     location: { directory: root, project: { canonical: root } },
+    storage: {
+      get: async (k: string) => storageData.get(k),
+      set: async (k: string, v: unknown) => {
+        storageData.set(k, v)
+      },
+    },
+    session: {
+      hook: async (name: string, cb: any) => {
+        hooks[name] = cb
+        return { dispose: async () => {} }
+      },
+    },
     tool: {
       transform: async (cb: any) => {
         cb({
@@ -75,6 +88,76 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   }
   return { defs, hooks, call, cleanup: typeof cleanup === "function" ? cleanup : () => {} }
 }
+
+describe("auto-hide per grup (context hook)", () => {
+  const mkEvent = (sessionID: string, text: string) => ({
+    sessionID,
+    tools: {
+      builder_write_file: {},
+      builder_preview: {},
+      builder_build_web: {},
+      builder_build_apk: {},
+      builder_audit_secrets: {},
+      builder_audit_layout: {},
+      builder_clean: {},
+      read: {},
+    },
+    messages: [{ role: "user", content: [{ type: "text", text }] }],
+  })
+
+  test("prompt coding biasa menyembunyikan build/audit/clean, inti tetap tampil", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    assert.equal(typeof hooks.context, "function")
+    const ev: any = mkEvent("s1", "tambahkan fitur login baru")
+    await hooks.context(ev)
+    assert.ok(ev.tools.builder_write_file)
+    assert.ok(ev.tools.builder_preview)
+    assert.equal(ev.tools.builder_build_web, undefined)
+    assert.equal(ev.tools.builder_audit_secrets, undefined)
+    assert.equal(ev.tools.builder_clean, undefined)
+    assert.ok(ev.tools.read)
+  })
+
+  test("niat build/audit/clean mengaktifkan grupnya masing-masing secara sticky per sesi", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    const buildEv: any = mkEvent("s1", "build production sekarang")
+    await hooks.context(buildEv)
+    assert.ok(buildEv.tools.builder_build_web)
+    assert.equal(buildEv.tools.builder_audit_layout, undefined)
+
+    const sticky = mkEvent("s1", "lanjutkan coding biasa")
+    await hooks.context(sticky)
+    assert.ok(sticky.tools.builder_build_web)
+
+    const auditEv = mkEvent("s1", "audit keamanan dan kontras halaman ini")
+    await hooks.context(auditEv)
+    assert.ok(auditEv.tools.builder_audit_secrets)
+    assert.ok(auditEv.tools.builder_audit_layout)
+
+    const cleanEv = mkEvent("s1", "bersihkan cache dist dulu")
+    await hooks.context(cleanEv)
+    assert.ok(cleanEv.tools.builder_clean)
+
+    const other = mkEvent("s2", "tambahkan fitur login baru")
+    await hooks.context(other)
+    assert.equal(other.tools.builder_build_web, undefined)
+  })
+
+  test("forceOn dan autoHide:false menampilkan semua grup tanpa deteksi", async () => {
+    const forced = await loadPlugin(tempRoot(), { forceOn: true })
+    const ev1: any = mkEvent("s1", "coding biasa")
+    if (typeof forced.hooks.context === "function") await forced.hooks.context(ev1)
+    assert.ok(ev1.tools.builder_build_web)
+    assert.ok(ev1.tools.builder_audit_secrets)
+    assert.ok(ev1.tools.builder_clean)
+
+    const manual = await loadPlugin(tempRoot(), { autoHide: false })
+    const ev2: any = mkEvent("s1", "coding biasa")
+    if (typeof manual.hooks.context === "function") await manual.hooks.context(ev2)
+    assert.ok(ev2.tools.builder_build_web)
+    assert.ok(ev2.tools.builder_audit_secrets)
+  })
+})
 
 describe("paths", () => {
   test("relatif di dalam proyek diterima", () => {

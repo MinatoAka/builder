@@ -64,7 +64,7 @@ builder/
 │   ├── process.ts             Helper kill process-group bersama
 │   ├── http.ts                Fetch dengan timeout bersama
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       63 test (pure logic + wiring + preview/build/audit asli)
+├── test/builder.test.ts       66 test (pure logic + wiring + hook auto-hide + preview/build/audit asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

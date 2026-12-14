@@ -319,6 +319,15 @@ fixture palsu yang memang disengaja di sana, `audit_web_security`
 statis dan `audit_deps` (go.mod root sesi) membalas wajar,
 `audit_apk_security` pada path hilang membalas `ok:false` eksplisit.
 
+## Auto-hide per grup (v0.7.0)
+
+Total test menjadi **66** (suites 18) setelah penambahan suite
+`auto-hide per grup (context hook)`: prompt coding biasa
+menyembunyikan grup build/audit/clean sementara tool inti tetap
+tampil; niat build/audit/clean mengaktifkan grupnya masing-masing
+secara sticky per sesi (sesi lain tetap tersembunyi); dan
+`forceOn`/`autoHide: false` menampilkan semuanya tanpa deteksi.
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

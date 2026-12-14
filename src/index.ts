@@ -31,6 +31,79 @@ export interface BuilderOptions {
   screenshotHeight: number
   screenshotTimeoutMs: number
   buildTimeoutMs: number
+  /** Sembunyikan grup build/audit/clean sampai niatnya terdeteksi (default true). */
+  autoHide: boolean
+  /** Tampilkan semua tool builder selalu (mengalahkan autoHide). */
+  forceOn: boolean
+}
+
+export type BuilderGroup = "build" | "audit" | "clean"
+
+/** Tool inti yang selalu tampil; sisanya per grup niat. */
+export const BUILDER_CORE_TOOLS = new Set([
+  "builder_write_file",
+  "builder_preview",
+  "builder_screenshot",
+  "builder_get_errors",
+  "builder_list_files",
+  "builder_check_painter",
+  "builder_set_route",
+  "builder_set_theme",
+])
+
+export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
+  build: ["builder_build_web", "builder_build_apk"],
+  audit: [
+    "builder_audit_layout",
+    "builder_audit_contrast",
+    "builder_audit_accessibility",
+    "builder_audit_performance",
+    "builder_audit_secrets",
+    "builder_audit_deps",
+    "builder_audit_web_security",
+    "builder_audit_apk",
+    "builder_audit_apk_security",
+  ],
+  clean: ["builder_clean"],
+}
+
+const BUILD_INTENT = /\b(build|compile|bangun|apk|production|prod|bundle|ekspor\s+webp?)\b/i
+const AUDIT_INTENT =
+  /\b(audit|review|periksa|keamanan|security|performa|performance|kontras|contrast|layout|aksesibilitas|accessibility|dependensi|deps|secret|bocor|cve|vuln|overflow|tabrakan)\b/i
+const CLEAN_INTENT = /\b(clean|bersihkan|cache|hapus\s+(dist|cache)|clear\s+cache)\b/i
+
+export function detectBuilderGroups(text: string): BuilderGroup[] {
+  const groups: BuilderGroup[] = []
+  if (BUILD_INTENT.test(text)) groups.push("build")
+  if (AUDIT_INTENT.test(text)) groups.push("audit")
+  if (CLEAN_INTENT.test(text)) groups.push("clean")
+  return groups
+}
+
+function collectText(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>
+    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
+      return o.text
+    }
+    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  }
+  return ""
+}
+
+/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
+export function extractLatestUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ""
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as Record<string, unknown> | undefined
+    if (!msg || msg.role !== "user") continue
+    const text = collectText(msg.content ?? msg.parts ?? msg.text)
+    if (text.trim()) return text
+  }
+  return ""
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): BuilderOptions {
@@ -51,6 +124,8 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     screenshotHeight: num(o.screenshotHeight, 800),
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
     buildTimeoutMs: num(o.buildTimeoutMs, 600000),
+    autoHide: o.autoHide !== false,
+    forceOn: o.forceOn === true,
   }
 }
 
@@ -67,6 +142,12 @@ interface State {
   theme?: BuilderTheme
   /** Rantai antrean screenshot: panggilan paralel dijalankan berurutan pada file yang sama. */
   screenshotChain?: Promise<unknown>
+  /** Grup tool yang sudah diaktifkan niatnya per sesi (auto-hide builder). */
+  activeGroups: Map<string, Set<BuilderGroup>>
+  storage?: {
+    get?: (key: string) => Promise<unknown>
+    set?: (key: string, value: unknown) => Promise<unknown>
+  }
 }
 
 /** Normalisasi route untuk builder_set_route: selalu mulai "/", tanpa host/spasi/segmen ".." */
@@ -809,15 +890,64 @@ export default Plugin.define({
       options,
       store: new ErrorStore(),
       preview: { output: "" },
+      activeGroups: new Map(),
+      storage: (ctx as any).storage,
     }
 
     if (!options.enabled) {
       console.log("[builder] nonaktif")
       return
     }
-    console.log(`[builder] aktif (root=${state.root}, autoStart=${options.autoStart})`)
+    console.log(
+      `[builder] aktif (root=${state.root}, autoStart=${options.autoStart}, autoHide=${options.autoHide && !options.forceOn})`,
+    )
 
     const tools = buildTools(state)
+
+    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean
+    // disembunyikan dari request sampai niatnya terdeteksi untuk sesi
+    // itu (sticky), forceOn, atau autoHide dimatikan di config.
+    const setGroupActive = async (sessionID: string, group: BuilderGroup) => {
+      if (!state.activeGroups.has(sessionID)) state.activeGroups.set(sessionID, new Set())
+      state.activeGroups.get(sessionID)!.add(group)
+      try {
+        await state.storage?.set?.(`group:${sessionID}:${group}`, true)
+      } catch {}
+    }
+    const activeGroupsFor = async (sessionID: string): Promise<Set<BuilderGroup>> => {
+      const out = new Set<BuilderGroup>(state.activeGroups.get(sessionID) ?? [])
+      if (options.forceOn || !options.autoHide) {
+        return new Set<BuilderGroup>(["build", "audit", "clean"])
+      }
+      for (const g of ["build", "audit", "clean"] as BuilderGroup[]) {
+        if (out.has(g)) continue
+        try {
+          if ((await state.storage?.get?.(`group:${sessionID}:${g}`)) === true) out.add(g)
+        } catch {}
+      }
+      return out
+    }
+    try {
+      if (typeof ctx.session?.hook === "function" && options.autoHide && !options.forceOn) {
+        await ctx.session.hook("context", async (event: any) => {
+          const sessionID = String(event.sessionID ?? "")
+          const text = extractLatestUserText(event.messages)
+          for (const g of detectBuilderGroups(text)) await setGroupActive(sessionID, g)
+          const active = await activeGroupsFor(sessionID)
+          if (event.tools && typeof event.tools === "object") {
+            for (const key of Object.keys(event.tools)) {
+              if (!key.startsWith("builder_") || BUILDER_CORE_TOOLS.has(key)) continue
+              const group = (Object.entries(BUILDER_GROUP_TOOLS) as [BuilderGroup, string[]][]).find(
+                ([, tools]) => tools.includes(key),
+              )?.[0]
+              if (group && !active.has(group)) delete event.tools[key]
+            }
+          }
+        })
+      }
+    } catch (err) {
+      console.error("[builder] pendaftaran hook context dilewati:", err)
+    }
 
     await ctx.tool.transform((editor) => {
       editor.namespace({

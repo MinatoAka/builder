@@ -11,6 +11,7 @@ beserta contoh input/output nyata.
 - [builder_preview](#builder_preview--cek-dan-jalankan-preview)
 - [builder_screenshot](#builder_screenshot--mata-ai)
 - [builder_get_errors](#builder_get_errors--error-rapi-bukan-log-mentah)
+- [Visibilitas tool (auto-hide per grup)](#visibilitas-tool-auto-hide-per-grup)
 - [Workflow yang disarankan](#workflow-yang-disarankan)
 - [Contoh prompt untuk AI](#contoh-prompt-untuk-ai)
 
@@ -50,6 +51,23 @@ Prinsip semua tool: **balasan kecil selalu JSON `{ok: ...}`**. Berhasil atau
 gagal selalu dilaporkan lewat field itu — tool tidak pernah "sukses palsu"
 dan tidak pernah melempar error mentah ke model kecuali kegagalan tidak
 terduga di luar kendali plugin.
+
+### Visibilitas tool (auto-hide per grup)
+
+Tidak semua 20 tool selalu tampil. Tool inti harian selalu terlihat:
+`write_file`, `preview`, `screenshot`, `get_errors`, `list_files`,
+`check_painter`, `set_route`, `set_theme`. Sisanya per grup muncul saat
+niatnya terdeteksi dari pesanmu (dan menempel per sesi):
+
+- **build** (`build_web`, `build_apk`) — kata kunci build/compile/apk/produksi.
+- **audit** (semua `audit_*`) — kata kunci audit/review/periksa-keamanan/
+  performa/deps/secret/kontras/layout/aksesibilitas.
+- **clean** (`builder_clean`) — kata kunci bersih/cache.
+
+Di luar itu grup-grup tersebut dicabut dari request model oleh hook
+`context`, jadi skemanya tidak membebani sesi coding biasa. Override:
+opsi config `"forceOn": true` menampilkan semuanya selalu, atau
+`"autoHide": false` mematikan penyembunyian ini.
 
 ---
 
