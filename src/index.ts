@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -27,6 +28,7 @@ import {
   killTuiSession,
   renderTuiHtml,
   sendTuiKeys,
+  sendTuiMouse,
   startTuiSession,
   stripAnsi,
   waitForScreen,
@@ -176,8 +178,15 @@ interface State {
   theme?: BuilderTheme
   /** Rantai antrean screenshot: panggilan paralel dijalankan berurutan pada file yang sama. */
   screenshotChain?: Promise<unknown>
-  /** Sesi tmux TUI yang dibuat plugin ini: nama -> dimensi. */
-  tuiSessions: Map<string, { cols: number; rows: number }>
+  /** Sesi tmux TUI yang dibuat plugin ini: nama -> dimensi (+ sandbox bila ada). */
+  tuiSessions: Map<
+    string,
+    {
+      cols: number
+      rows: number
+      sandbox?: { dir: string; hashes: Map<string, string> }
+    }
+  >
   /** Grup tool yang sudah diaktifkan niatnya per sesi (auto-hide builder). */
   activeGroups: Map<string, Set<BuilderGroup>>
   storage?: {
@@ -912,10 +921,146 @@ function buildTools(state: State) {
   const truncateScreen = (screen: string): { screen: string; truncated: boolean } =>
     screen.length > 20000 ? { screen: `${screen.slice(0, 20000)}\n…[potongan layar terpotong]`, truncated: true } : { screen, truncated: false }
 
+  // --- Sandbox sesi TUI -------------------------------------------------------
+  // Sesi sandbox berjalan di direktori temporer berisi salinan file
+  // pilihan (default config.json + manifest JS bila ada), supaya
+  // aplikasi yang menyimpan preferensi saat keluar tidak menyentuh
+  // file asli project. Hash tiap file salinan dicatat; saat sesi
+  // berhenti, diff ringkas (modified/added/deleted) dilaporkan.
+  const SANDBOX_SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "out", "release", ".next", "coverage"])
+  const TUI_SANDBOX_DEFAULT_FILES = ["config.json", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock"]
+
+  const hashFileSha256 = (abs: string): string => crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex")
+
+  const listSandboxFiles = (baseAbs: string, rel = ""): string[] => {
+    const out: string[] = []
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(rel ? path.join(baseAbs, rel) : baseAbs, { withFileTypes: true })
+    } catch {
+      return out
+    }
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue
+      const childRel = rel ? `${rel}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        if (SANDBOX_SKIP_DIRS.has(e.name)) continue
+        out.push(...listSandboxFiles(baseAbs, childRel))
+      } else if (e.isFile()) {
+        out.push(childRel.split(path.sep).join("/"))
+        if (out.length > 5000) break
+      }
+    }
+    return out
+  }
+
+  const createTuiSandbox = (
+    requested: unknown,
+  ): { ok: true; dir: string; hashes: Map<string, string>; copied: string[] } | { ok: false; error: string } => {
+    let files: string[]
+    if (Array.isArray(requested)) {
+      if (!requested.every((x) => typeof x === "string" && x.trim().length > 0 && x.length <= 300)) {
+        return { ok: false, error: "sandboxFiles harus array string non-kosong (maks. 300 karakter per entri)" }
+      }
+      if (requested.length > 50) return { ok: false, error: "sandboxFiles maks. 50 entri" }
+      files = requested.map((x) => (x as string).trim())
+    } else {
+      files = [...TUI_SANDBOX_DEFAULT_FILES]
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "builder-tui-sandbox-"))
+    const hashes = new Map<string, string>()
+    const copied: string[] = []
+    const fail = (error: string) => {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true })
+      } catch {}
+      return { ok: false as const, error }
+    }
+    for (const entry of files) {
+      const resolved = resolveInsideProject(root, entry)
+      if (!resolved.ok) return fail(`sandboxFiles di luar proyek atau tidak valid: ${entry}`)
+      let stat: fs.Stats
+      try {
+        stat = fs.lstatSync(resolved.abs)
+      } catch {
+        continue // file default yang tidak ada dilewati diam-diam
+      }
+      if (stat.isSymbolicLink()) continue
+      if (stat.isDirectory()) {
+        for (const relFile of listSandboxFiles(resolved.abs)) {
+          const srcAbs = path.join(resolved.abs, relFile)
+          try {
+            if (fs.statSync(srcAbs).size > 10 * 1024 * 1024) continue
+          } catch {
+            continue
+          }
+          const rel = `${resolved.rel}/${relFile}`
+          const destAbs = path.join(dir, rel)
+          fs.mkdirSync(path.dirname(destAbs), { recursive: true })
+          fs.copyFileSync(srcAbs, destAbs)
+          hashes.set(rel, hashFileSha256(destAbs))
+          copied.push(rel)
+          if (copied.length > 5000) return fail("sandbox melebihi 5000 file — persempit sandboxFiles")
+        }
+      } else if (stat.isFile() && stat.size <= 10 * 1024 * 1024) {
+        const destAbs = path.join(dir, resolved.rel)
+        fs.mkdirSync(path.dirname(destAbs), { recursive: true })
+        fs.copyFileSync(resolved.abs, destAbs)
+        hashes.set(resolved.rel, hashFileSha256(destAbs))
+        copied.push(resolved.rel)
+      }
+    }
+    return { ok: true, dir, hashes, copied }
+  }
+
+  const sandboxChangedFiles = (sandbox: { dir: string; hashes: Map<string, string> }): string[] => {
+    const changed: string[] = []
+    const current = new Set<string>()
+    for (const rel of listSandboxFiles(sandbox.dir)) {
+      current.add(rel)
+      const before = sandbox.hashes.get(rel)
+      let now: string | undefined
+      try {
+        now = hashFileSha256(path.join(sandbox.dir, rel))
+      } catch {}
+      if (before === undefined) changed.push(`added ${rel}`)
+      else if (now !== undefined && now !== before) changed.push(`modified ${rel}`)
+    }
+    for (const rel of sandbox.hashes.keys()) {
+      if (!current.has(rel)) changed.push(`deleted ${rel}`)
+    }
+    return changed.sort()
+  }
+
+  /** Matikan sesi + bersihkan sandbox-nya; kembalikan diff sandbox (bila ada). */
+  const finishTuiSession = async (session: string): Promise<string[] | undefined> => {
+    const meta = state.tuiSessions.get(session)
+    await killTuiSession(session, root)
+    state.tuiSessions.delete(session)
+    if (!meta?.sandbox) return undefined
+    await new Promise((r) => setTimeout(r, 200))
+    const changed = sandboxChangedFiles(meta.sandbox)
+    try {
+      fs.rmSync(meta.sandbox.dir, { recursive: true, force: true })
+    } catch {}
+    return changed
+  }
+
+  const discardTuiSession = (session: string) => {
+    const meta = state.tuiSessions.get(session)
+    state.tuiSessions.delete(session)
+    if (meta?.sandbox) {
+      try {
+        fs.rmSync(meta.sandbox.dir, { recursive: true, force: true })
+      } catch {}
+    }
+  }
+
   const tuiCapture = async (input: any, ctx: any) => {
     const cols = clampInt(input?.cols, 80, 20, 300)
     const rows = clampInt(input?.rows, 24, 10, 100)
-    const waitMs = clampInt(input?.waitMs, 4000, 100, 30000)
+    const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
+    const waitMs = clampInt(input?.waitMs, waitFor ? 15000 : 4000, 100, 30000)
     if (cols === undefined || rows === undefined || waitMs === undefined) {
       return jsonResult({ ok: false, session: "", screen: "", error: "cols harus int 20-300, rows int 10-100, waitMs int 100-30000" })
     }
@@ -926,7 +1071,8 @@ function buildTools(state: State) {
       }
     } else {
       let command: string[]
-      if (Array.isArray(input?.command) && input.command.length) {
+      const commandExplicit = Array.isArray(input?.command) && input.command.length > 0
+      if (commandExplicit) {
         command = input.command.map((c: unknown) => (typeof c === "string" ? c : ""))
         if (command.some((c: string) => !c || c.length > 500) || command.length > 50) {
           return jsonResult({ ok: false, session: "", screen: "", error: "command harus array string tidak kosong (maks. 50 item)" })
@@ -951,23 +1097,45 @@ function buildTools(state: State) {
           })
         }
       }
-      const started = await startTuiSession({ root, command, cols, rows, signal: ctx?.signal })
-      if (!started.ok) return jsonResult({ ok: false, session: "", screen: "", error: started.error })
+      let sandboxMeta: { dir: string; hashes: Map<string, string> } | undefined
+      let sessionCwd = root
+      if (input?.sandbox === true || Array.isArray(input?.sandboxFiles)) {
+        const created = createTuiSandbox(input?.sandboxFiles)
+        if (!created.ok) return jsonResult({ ok: false, session: "", screen: "", error: created.error })
+        sandboxMeta = { dir: created.dir, hashes: created.hashes }
+        sessionCwd = created.dir
+        // Default `go run .` menunjuk paket di root asli (cwd tetap
+        // sandbox): sumber ditemukan lewat modul project, config
+        // relatif dibaca/ditulis di sandbox.
+        if (!commandExplicit && command[0] === "go" && command[1] === "run" && command[2] === ".") {
+          command = ["go", "run", path.resolve(root)]
+        }
+      }
+      const started = await startTuiSession({ root: sessionCwd, command, cols, rows, signal: ctx?.signal })
+      if (!started.ok) {
+        if (sandboxMeta) {
+          try {
+            fs.rmSync(sandboxMeta.dir, { recursive: true, force: true })
+          } catch {}
+        }
+        return jsonResult({ ok: false, session: "", screen: "", error: started.error })
+      }
       session = started.session
-      state.tuiSessions.set(session, { cols, rows })
+      state.tuiSessions.set(session, { cols, rows, ...(sandboxMeta ? { sandbox: sandboxMeta } : {}) })
     }
     const dims = state.tuiSessions.get(session) ?? { cols, rows }
+    const sandboxMeta = state.tuiSessions.get(session)?.sandbox
     const color = input?.color === true
-    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, undefined, color)
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, undefined, color, waitFor)
     if (waited.error) {
-      state.tuiSessions.delete(session)
+      discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
     }
     const screen = color ? stripAnsi(waited.screen) : waited.screen
     let stopped = false
+    let sandboxChanged: string[] | undefined
     if (input?.stop === true) {
-      await killTuiSession(session, root)
-      state.tuiSessions.delete(session)
+      sandboxChanged = await finishTuiSession(session)
       stopped = true
     }
     const out = truncateScreen(screen)
@@ -980,6 +1148,9 @@ function buildTools(state: State) {
       lines: screen.split("\n").length,
       screen: out.screen,
       ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
+      ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
+      ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
+      ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
       ...(out.truncated ? { truncated: true } : {}),
     })
   }
@@ -989,32 +1160,83 @@ function buildTools(state: State) {
     if (!session || !state.tuiSessions.has(session)) {
       return jsonResult({ ok: false, session, screen: "", error: `sesi TUI tidak dikenal: ${session || "(kosong)"} — buat dulu dengan builder_tui_capture` })
     }
-    const keys = Array.isArray(input?.keys) ? input.keys.filter((k: unknown) => typeof k === "string" && k.length > 0 && k.length <= 100) : []
-    if (!keys.length || keys.length > 20) {
-      return jsonResult({ ok: false, session, screen: "", error: "keys harus array string tidak kosong (maks. 20)" })
+    // Keys: string ("j", "Enter") atau objek {key, repeat?, intervalMs?}.
+    // Repeat dipecah menjadi event ketukan terpisah (lihat sendTuiKeys).
+    const expandedKeys: string[] = []
+    const expandedDelays: number[] = []
+    const rawKeys: unknown[] = Array.isArray(input?.keys) ? input.keys : []
+    if (rawKeys.length > 50) {
+      return jsonResult({ ok: false, session, screen: "", error: "keys maks. 50 item" })
     }
-    const waitMs = clampInt(input?.waitMs, 800, 0, 30000) ?? 800
+    for (const item of rawKeys) {
+      if (typeof item === "string") {
+        if (!item || item.length > 100) continue
+        expandedKeys.push(item)
+        expandedDelays.push(50)
+      } else if (item && typeof item === "object") {
+        const o = item as Record<string, unknown>
+        const k = typeof o.key === "string" ? o.key : ""
+        if (!k || k.length > 100) continue
+        const repeat = clampInt(o.repeat, 1, 1, 100) ?? 1
+        const interval = clampInt(o.intervalMs, 50, 0, 2000) ?? 50
+        for (let i = 0; i < repeat; i++) {
+          expandedKeys.push(k)
+          expandedDelays.push(interval)
+        }
+      }
+      if (expandedKeys.length > 200) {
+        return jsonResult({ ok: false, session, screen: "", error: "total event key melebihi 200 (setelah repeat)" })
+      }
+    }
+    let mouseEvent: { action: "wheel_up" | "wheel_down" | "click"; x: number; y: number; count: number } | undefined
+    if (input?.mouse !== undefined) {
+      const m = (input.mouse ?? {}) as Record<string, unknown>
+      const action = typeof m.action === "string" ? m.action : ""
+      if (action !== "wheel_up" && action !== "wheel_down" && action !== "click") {
+        return jsonResult({
+          ok: false,
+          session,
+          screen: "",
+          error: 'mouse.action harus "wheel_up", "wheel_down", atau "click"',
+        })
+      }
+      mouseEvent = {
+        action,
+        x: clampInt(m.x, 1, 1, 500) ?? 1,
+        y: clampInt(m.y, 1, 1, 500) ?? 1,
+        count: clampInt(m.count, 1, 1, 50) ?? 1,
+      }
+    }
+    if (!expandedKeys.length && !mouseEvent) {
+      return jsonResult({ ok: false, session, screen: "", error: "keys tidak kosong (maks. 50 item) atau beri mouse event" })
+    }
+    const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
+    const waitMs = clampInt(input?.waitMs, 800, 0, 60000) ?? 800
     const color = input?.color === true
+    const sandboxMeta = state.tuiSessions.get(session)?.sandbox
     const before = await captureTuiSession(session, root, ctx?.signal, color)
     if (!before.ok) {
       return jsonResult({ ok: false, session, screen: "", error: before.error })
     }
-    if (!(await sendTuiKeys(session, keys, root, ctx?.signal))) {
+    if (expandedKeys.length && !(await sendTuiKeys(session, expandedKeys, root, ctx?.signal, expandedDelays))) {
       return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (sesi mungkin sudah berakhir)" })
     }
-    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color)
+    if (mouseEvent && !(await sendTuiMouse(session, mouseEvent.action, mouseEvent, root, ctx?.signal))) {
+      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim event mouse ke sesi tmux (sesi mungkin sudah berakhir)" })
+    }
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color, waitFor)
     if (waited.error) {
-      state.tuiSessions.delete(session)
+      discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
     }
     const screen = color ? stripAnsi(waited.screen) : waited.screen
+    const dims = state.tuiSessions.get(session) ?? { cols: 80, rows: 24 }
     let stopped = false
+    let sandboxChanged: string[] | undefined
     if (input?.stop === true) {
-      await killTuiSession(session, root)
-      state.tuiSessions.delete(session)
+      sandboxChanged = await finishTuiSession(session)
       stopped = true
     }
-    const dims = state.tuiSessions.get(session) ?? { cols: 80, rows: 24 }
     const out = truncateScreen(screen)
     return jsonResult({
       ok: true,
@@ -1025,6 +1247,9 @@ function buildTools(state: State) {
       lines: screen.split("\n").length,
       screen: out.screen,
       ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
+      ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
+      ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
+      ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
       ...(out.truncated ? { truncated: true } : {}),
     })
   }
@@ -1772,17 +1997,20 @@ export default Plugin.define({
       editor.add({
         name: "tui_capture",
         description:
-          "Start a TUI app in a tmux PTY session (default: go run . when go.mod exists) or re-capture an existing session, and return its screen text. Requires tmux.",
+          "Start a TUI app in a tmux PTY session (default: go run . when go.mod exists) or re-capture an existing session, and return its screen text. With sandbox:true the app runs in a temp dir containing copies of your config files (default config.json + JS manifests), so persisted preferences never touch the real project; stopping reports sandbox_changed_files. Requires tmux.",
         input: {
           type: "object",
           properties: {
-            command: { type: "array", items: { type: "string" }, description: "Command argv to run in the pane (default: go run . when go.mod exists)" },
+            command: { type: "array", items: { type: "string" }, description: "Command argv to run in the pane (default: go run . when go.mod exists; in a sandbox the default becomes go run <project abs path>)" },
             session: { type: "string", description: "Existing session from builder_tui_capture to re-capture" },
             cols: { type: "integer", minimum: 20, maximum: 300 },
             rows: { type: "integer", minimum: 10, maximum: 100 },
-            waitMs: { type: "integer", minimum: 100, maximum: 30000 },
-            stop: { type: "boolean", description: "Kill the session after capturing" },
+            waitMs: { type: "integer", minimum: 100, maximum: 30000, description: "Settle wait, or timeout upper bound when waitFor is given (default 15000 with waitFor, else 4000)" },
+            waitFor: { type: "string", description: "Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false" },
+            stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
+            sandbox: { type: "boolean", description: "Run in a temp-dir sandbox with copied config files so the app cannot modify real project files" },
+            sandboxFiles: { type: "array", items: { type: "string" }, description: "Project-relative files/dirs to copy into the sandbox (implies sandbox; default config.json + JS manifests when present)" },
           },
           additionalProperties: false,
         },
@@ -1797,6 +2025,9 @@ export default Plugin.define({
             lines: { type: "number" },
             screen: { type: "string" },
             screen_ansi: { type: "string" },
+            condition_met: { type: "boolean" },
+            sandbox_dir: { type: "string" },
+            sandbox_changed_files: { type: "array", items: { type: "string" } },
             truncated: { type: "boolean" },
             error: { type: "string" },
           },
@@ -1809,17 +2040,47 @@ export default Plugin.define({
       editor.add({
         name: "tui_keys",
         description:
-          "Send keystrokes (key names like Enter/Down/Tab or literal text) to a builder TUI session, wait, and return the fresh screen.",
+          "Send keystrokes (key names like Enter/Down/Tab or literal text) or a mouse event to a builder TUI session, wait, and return the fresh screen. Keys may be {key, repeat, intervalMs} objects; repeats are sent as separate key events. Mouse wheel/click are injected as SGR mouse sequences. On a sandbox session, stop reports sandbox_changed_files.",
         input: {
           type: "object",
           properties: {
             session: { type: "string", description: "Session name from builder_tui_capture" },
-            keys: { type: "array", items: { type: "string" }, description: "Keys to send, e.g. [\"Down\", \"Enter\"] or [\"q\"]" },
-            waitMs: { type: "integer", minimum: 0, maximum: 30000 },
-            stop: { type: "boolean", description: "Kill the session after capturing" },
+            keys: {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: {
+                      key: { type: "string" },
+                      repeat: { type: "integer", minimum: 1, maximum: 100 },
+                      intervalMs: { type: "integer", minimum: 0, maximum: 2000 },
+                    },
+                    required: ["key"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+              description: "Keys to send, e.g. [\"Down\", \"Enter\"], [{\"key\":\"j\",\"repeat\":6},\"pagedown\"]",
+            },
+            mouse: {
+              type: "object",
+              properties: {
+                action: { type: "string", enum: ["wheel_up", "wheel_down", "click"] },
+                x: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell column (default 1)" },
+                y: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell row (default 1)" },
+                count: { type: "integer", minimum: 1, maximum: 50, description: "Wheel notches (default 1)" },
+              },
+              required: ["action"],
+              additionalProperties: false,
+            },
+            waitFor: { type: "string", description: "Regex/substring expected in the plain screen after the events; wait until it appears or waitMs elapses (condition_met reports which)" },
+            waitMs: { type: "integer", minimum: 0, maximum: 60000 },
+            stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
           },
-          required: ["session", "keys"],
+          required: ["session"],
           additionalProperties: false,
         },
         output: {
@@ -1833,6 +2094,9 @@ export default Plugin.define({
             lines: { type: "number" },
             screen: { type: "string" },
             screen_ansi: { type: "string" },
+            condition_met: { type: "boolean" },
+            sandbox_dir: { type: "string" },
+            sandbox_changed_files: { type: "array", items: { type: "string" } },
             truncated: { type: "boolean" },
             error: { type: "string" },
           },
@@ -1967,8 +2231,14 @@ export default Plugin.define({
       stopPreview(state.preview)
       // Tunggu kill selesai: cleanup fire-and-forget bisa kalah dari
       // keluarnya host dan meninggalkan sesi tmux yatim selamanya.
+      const sandboxDirs = [...state.tuiSessions.values()].flatMap((m) => (m.sandbox ? [m.sandbox.dir] : []))
       await Promise.all([...state.tuiSessions.keys()].map((name) => killTuiSession(name, state.root).catch(() => {})))
       state.tuiSessions.clear()
+      for (const dir of sandboxDirs) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true })
+        } catch {}
+      }
     }
   },
 })

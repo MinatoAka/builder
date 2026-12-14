@@ -619,8 +619,8 @@ punya padanan terminal dari screenshot web — empat tool yang bekerja
 lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
 (ringan, tidak digate ke mode proyek besar seperti build/audit/clean):
 
-- **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, stop?, color?}` →
-  `{ok, session, stopped, cols, rows, lines, screen, screen_ansi?}`.
+- **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, waitFor?, stop?, color?, sandbox?, sandboxFiles?}` →
+  `{ok, session, stopped, cols, rows, lines, screen, screen_ansi?, condition_met?, sandbox_dir?, sandbox_changed_files?}`.
   Tanpa `session`, menjalankan `command` (array argv, tanpa shell)
   di pane baru — default `go run .` bila ada `go.mod`, atau script
   `start`/`dev` dari `package.json` (package manager dari lockfile)
@@ -630,10 +630,33 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   `stop: true` mematikan sesi sesudah capture. `color: true`
   menyertakan `screen_ansi` mentah berisi sequence warna/style ANSI
   (field `screen` tetap teks polos).
-- **`builder_tui_keys`** `{session, keys, waitMs?, stop?, color?}` —
+  `waitFor` (regex; tidak valid = substring literal) membuat polling
+  berhenti begitu pola muncul di layar (`condition_met: true`), atau
+  di `waitMs` (`condition_met: false`, layar terakhir tetap
+  dikembalikan, bukan error) — untuk aplikasi yang compile+fetch
+  data lama tanpa capture berulang.
+  `sandbox: true` menjalankan aplikasi di direktori temporer berisi
+  salinan `config.json` + manifest JS yang ada (atau daftar
+  `sandboxFiles` sendiri), supaya aplikasi yang menyimpan tema/
+  preferensi saat keluar **tidak menyentuh file asli project**.
+  Default `go run .` di sandbox menunjuk paket di root asli lewat
+  path absolut, jadi sumber tetap ditemukan. Saat sesi berhenti,
+  `sandbox_changed_files` melaporkan file salinan yang berubah
+  (modified/added/deleted) dan direktori temporer dihapus.
+- **`builder_tui_keys`** `{session, keys?, mouse?, waitFor?, waitMs?, stop?, color?}` —
   mengirim key (nama key tmux seperti `Enter`/`Down`, atau teks
-  literal) lalu menunggu sampai layarnya *berubah* dari snapshot
-  sebelum kirim, dan mengembalikan layar terbaru.
+  literal), lalu menunggu sampai layarnya *berubah* dari snapshot
+  sebelum kirim, dan mengembalikan layar terbaru. Item key boleh
+  objek `{key, repeat?, intervalMs?}`: repeat dikirim sebagai
+  event ketukan **terpisah** dengan jeda per ketukan (bukan satu
+  rangkaian, yang dibaca framework TUI sebagai satu key tidak
+  dikenal) — sekuens campuran bisa ditulis
+  `[{key:"j",repeat:6}, "pagedown"]`. `mouse` mensimulasikan event
+  mouse asli (`wheel_up`/`wheel_down` dengan `count` takik,
+  `click` pada koordinat sel `x`/`y` 1-based) via sequence SGR
+  1006 yang disuntikkan ke pane. `waitFor` bekerja seperti di
+  capture. Pada sesi sandbox, `stop: true` ikut melaporkan
+  `sandbox_changed_files`.
 - **`builder_tui_audit`** `{session? | screen?, cols?}` — memeriksa
   snapshot layar (live dari sesi atau teks tempel, ANSI diterima):
   baris yang lebih lebar dari terminal (dihitung per grapheme

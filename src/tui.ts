@@ -729,7 +729,11 @@ export async function captureTuiSession(
 
 /**
  * Poll capture sampai layarnya tidak kosong — atau, bila `previous`
- * diberikan, sampai layarnya berubah dari snapshot itu.
+ * diberikan, sampai layarnya berubah dari snapshot itu. Bila
+ * `waitPattern` diberikan, poll berhenti begitu pola (regex; pola
+ * tidak valid diperlakukan sebagai substring literal) teks polos
+ * layar cocok; timeout tetap mengembalikan layar terakhir dengan
+ * `conditionMet: false`, bukan error.
  */
 export async function waitForScreen(
   session: string,
@@ -738,8 +742,19 @@ export async function waitForScreen(
   signal?: AbortSignal,
   previous?: string,
   color = false,
-): Promise<{ screen: string; error?: string }> {
+  waitPattern?: string,
+): Promise<{ screen: string; error?: string; conditionMet?: boolean }> {
   const deadline = Date.now() + waitMs
+  let patternRe: RegExp | undefined
+  if (waitPattern) {
+    try {
+      patternRe = new RegExp(waitPattern)
+    } catch {
+      patternRe = undefined
+    }
+  }
+  const matchesPattern = (plain: string): boolean =>
+    waitPattern ? (patternRe ? patternRe.test(plain) : plain.includes(waitPattern)) : false
   let screen = ""
   let lastScreen = ""
   for (;;) {
@@ -748,6 +763,12 @@ export async function waitForScreen(
     // sebagai error supaya pemanggil tidak melaporkan sukses palsu.
     if (!cap.ok) return { screen, error: cap.error }
     screen = cap.screen
+    if (waitPattern) {
+      if (matchesPattern(stripAnsi(screen))) return { screen, conditionMet: true }
+      if (Date.now() >= deadline) return { screen, conditionMet: false }
+      await sleep(200)
+      continue
+    }
     const changed = previous !== undefined ? screen !== previous : screen.trim().length > 0
     // Tunggu satu poll stabil: layar tidak-kosong pertama sering baru
     // banner awal proses (mis. "npm notice run start") sebelum aplikasi
@@ -759,17 +780,59 @@ export async function waitForScreen(
   }
 }
 
-export async function sendTuiKeys(session: string, keys: string[], root: string, signal?: AbortSignal): Promise<boolean> {
-  // Kirim SATU key per panggilan tmux, dengan jeda kecil antar-key.
+export async function sendTuiKeys(
+  session: string,
+  keys: string[],
+  root: string,
+  signal?: AbortSignal,
+  delaysMs?: number[],
+): Promise<boolean> {
+  // Kirim SATU key per panggilan tmux, dengan jeda antar-key.
   // Satu panggilan dengan beberapa key membuat tmux menulis semuanya
   // sekaligus ("jjj"), dan framework TUI seperti Bubble Tea membaca
   // itu sebagai satu event KeyMsg "jjj" — tidak cocok dengan case
   // key tunggal "j", jadi aksi tidak jalan. Event terpisah meniru
-  // ketukan manusia di terminal asli.
+  // ketukan manusia di terminal asli. `delaysMs[i]` adalah jeda
+  // SETELAH key ke-i (default 50ms).
   for (let i = 0; i < keys.length; i++) {
     const r = await tmux(["send-keys", "-t", session, "--", keys[i]], root, signal)
     if (r.code !== 0 || r.spawnError) return false
-    if (i < keys.length - 1) await sleep(50)
+    if (i < keys.length - 1) {
+      const d = delaysMs?.[i] ?? 50
+      await sleep(Math.min(2000, Math.max(0, d)))
+    }
+  }
+  return true
+}
+
+export type TuiMouseAction = "wheel_up" | "wheel_down" | "click"
+
+/**
+ * Suntikkan event mouse sebagai sequence SGR 1006 mentah via
+ * `send-keys -H` (byte hex). tmux send-keys reguler tidak mengenal
+ * token mouse; sequence inilah yang dibaca framework TUI (mis.
+ * Bubble Tea) sebagai MouseMsg asli — wheel memakai tombol 64/65,
+ * klik memakai press (0...M) lalu release (0...m) di koordinat sel.
+ */
+export async function sendTuiMouse(
+  session: string,
+  action: TuiMouseAction,
+  opts: { x?: number; y?: number; count?: number },
+  root: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const x = Math.min(500, Math.max(1, Math.round(opts.x ?? 1)))
+  const y = Math.min(500, Math.max(1, Math.round(opts.y ?? 1)))
+  const count = Math.min(50, Math.max(1, Math.round(opts.count ?? 1)))
+  const button = action === "wheel_up" ? 64 : action === "wheel_down" ? 65 : 0
+  const seqs: string[] = []
+  for (let i = 0; i < count; i++) seqs.push(`\u001b[<${button};${x};${y}M`)
+  if (action === "click") seqs.push(`\u001b[<0;${x};${y}m`)
+  for (let i = 0; i < seqs.length; i++) {
+    const hex = [...Buffer.from(seqs[i], "utf8")].map((b) => b.toString(16).padStart(2, "0"))
+    const r = await tmux(["send-keys", "-H", "-t", session, ...hex], root, signal)
+    if (r.code !== 0 || r.spawnError) return false
+    if (i < seqs.length - 1) await sleep(50)
   }
   return true
 }

@@ -1704,6 +1704,130 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("sandbox: aplikasi mengubah config salinan, file asli utuh, diff dilaporkan", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ theme: "dark" }) + "\n")
+    const script = path.join(root, "mutate.js")
+    fs.writeFileSync(
+      script,
+      [
+        'const fs = require("fs");',
+        'const cfg = JSON.parse(fs.readFileSync("config.json", "utf8"));',
+        'cfg.theme = "aurora";',
+        'fs.writeFileSync("config.json", JSON.stringify(cfg) + "\\n");',
+        'console.log("THEME NOW " + cfg.theme);',
+        "setTimeout(() => {}, 30000);",
+        "",
+      ].join("\n"),
+    )
+    const before = fs.readFileSync(path.join(root, "config.json"), "utf8")
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", {
+        command: ["node", script],
+        cols: 40,
+        rows: 10,
+        waitMs: 4000,
+        sandbox: true,
+        stop: true,
+      })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      assert.match(cap.screen, /THEME NOW aurora/)
+      assert.ok(Array.isArray(cap.sandbox_changed_files))
+      assert.ok(cap.sandbox_changed_files.some((f: string) => f.includes("config.json")), JSON.stringify(cap.sandbox_changed_files))
+      // File asli project tidak berubah satu byte pun.
+      assert.equal(fs.readFileSync(path.join(root, "config.json"), "utf8"), before)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("waitFor: pola muncul ditangkap satu panggilan; pola absen timeout jujur", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "slow.sh")
+    fs.writeFileSync(script, "#!/bin/sh\nsleep 1\nprintf 'DATANYA MUNCUL\\n'\nsleep 30\n")
+    fs.chmodSync(script, 0o755)
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const hit = await call("builder_tui_capture", { command: ["sh", script], cols: 40, rows: 10, waitMs: 8000, waitFor: "DATANYA MUNCUL", stop: true })
+      if (!hit.parsed.ok) {
+        assert.match(hit.parsed.error, /tmux|sesi/)
+        return
+      }
+      assert.equal(hit.parsed.condition_met, true)
+      assert.match(hit.parsed.screen, /DATANYA MUNCUL/)
+
+      const miss = await call("builder_tui_capture", { command: ["sh", script], cols: 40, rows: 10, waitMs: 400, waitFor: "TIDAK PERNAH ADA", stop: true })
+      assert.equal(miss.parsed.ok, true, JSON.stringify(miss.parsed))
+      assert.equal(miss.parsed.condition_met, false)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("tui_keys: repeat objek dan wheel mouse sebagai event SGR terpisah", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "mouse.py")
+    fs.writeFileSync(
+      script,
+      [
+        "import os, sys, termios, tty, time, re",
+        "tty.setraw(sys.stdin.fileno())",
+        'sys.stdout.write("\\x1b[?1000h\\x1b[?1006hREADY\\n"); sys.stdout.flush()',
+        "os.set_blocking(0, False)",
+        "seen = []",
+        "keys = 0",
+        "end = time.time() + 15",
+        "while time.time() < end:",
+        "    try:",
+        "        data = os.read(0, 1024)",
+        "    except BlockingIOError:",
+        "        time.sleep(0.02); continue",
+        "    if not data:",
+        "        continue",
+        "    keys += data.count(b'j')",
+        "    seen += [m.group(0).decode().replace('\\x1b', 'E') for m in re.finditer(rb'\\x1b\\[<\\d+;\\d+;\\d+[Mm]', data)]",
+        "    if keys >= 3 and len(seen) >= 2:",
+        "        break",
+        "print('KEYS:' + str(keys) + ' MOUSE:' + ','.join(seen), flush=True)",
+        "time.sleep(30)",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["python3", script], cols: 40, rows: 10, waitMs: 4000, waitFor: "READY" })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      const { parsed: after } = await call("builder_tui_keys", {
+        session: cap.session,
+        keys: [{ key: "j", repeat: 3, intervalMs: 80 }],
+        mouse: { action: "wheel_down", x: 5, y: 3, count: 2 },
+        waitMs: 4000,
+        waitFor: "KEYS:3",
+        stop: true,
+      })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.equal(after.condition_met, true)
+      assert.match(after.screen, /KEYS:3/)
+      assert.match(after.screen, /MOUSE:.*65;5;3M.*65;5;3M/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("sandboxFiles di luar proyek ditolak sebelum sesi dibuat", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_tui_capture", { command: ["true"], sandboxFiles: ["../rahasia.txt"] })
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.error, /sandboxFiles/)
+  })
+
   test("tui_capture menolak sesi asing dan command tak valid", async () => {
     const { call } = await loadPlugin(tempRoot())
     const { parsed: unknown } = await call("builder_tui_keys", { session: "bukan-sesi-kita", keys: ["q"] })
