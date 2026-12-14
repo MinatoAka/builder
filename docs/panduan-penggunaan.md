@@ -19,6 +19,8 @@ beserta contoh input/output nyata.
 | Tool | Gunanya | Input | Output |
 |---|---|---|---|
 | `builder_write_file` | Menulis file UI/painter dengan validasi path + syntax | `{path, content}` | `{ok, path}` / `{ok:false, path, errors}` |
+| `builder_check_painter` | Mengecek syntax file painter/SVG yang sudah ada di disk | `{path}` | `{ok, valid}` / `{ok, valid:false, errors}` |
+| `builder_clean` | Membersihkan dist + cache preview/build | `{}` | `{ok, removed:[...]}` |
 | `builder_preview` | Mengecek preview jalan atau belum; menjalankan dev server bila mati | `{port?}` | `{ok, url, running, started?, error?}` |
 | `builder_screenshot` | Mengambil gambar preview yang sedang jalan | `{url?, route?}` | `{ok, file}` + gambar PNG |
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
@@ -118,6 +120,32 @@ setengah jadi. Karena validasi terjadi *sebelum* tulis, HMR tidak pernah
 menerima syntax rusak dari tool ini.
 
 ---
+
+## `builder_check_painter` — cek file yang sudah ada sebelum preview
+
+Input: `{ "path": "assets/icon.svg" }` → Output: `{ "ok": true, "valid": true }`
+
+Pasangan `builder_write_file` untuk file yang **sudah ada di disk** (hasil
+edit editor lain, hasil generate, atau warisan proyek): memeriksa tanpa
+mengubah apa pun.
+
+- **JS/TS/JSX/TSX** — lapisan syntax yang sama dengan `write_file`
+  (Bun.Transpiler → TypeScript proyek → `vm.Script`). Hasilnya:
+  - valid → `{ok:true, valid:true}`
+  - rusak → `{ok:true, valid:false, errors:[{file,line,message}]}`; daftar
+    error itu juga masuk ke `builder_get_errors`
+  - parser tidak tersedia di lingkungan ini →
+    `{ok:true, valid:false, error:"…tidak bisa diperiksa…valid tidak diklaim"}`
+    (bukan klaim valid palsu; errornya akan ketahuan lewat probe Vite)
+- **SVG/XML** — validator XML ringkas (`src/svg.ts`): keseimbangan tag,
+  tag penutup cocok, atribut wajib ber-quote dan tidak ganda, nilai tanpa
+  `<`, entitas valid (`&amp;`, `&#123;`, …), komentar/CDATA/PI/DOCTYPE
+  tertutup benar, tepat satu root — dan untuk `.svg` root-nya wajib
+  `<svg>`. Mengembalikan error pertama dengan nomor barisnya.
+- File tidak ditemukan, direktori, path di luar proyek, atau format di
+  luar JS/TS/SVG/XML → `{ok:false, valid:false, error}`.
+- File yang dinyatakan valid membersihkan error lama file itu dari
+  `builder_get_errors`; yang invalid menggantinya dengan error terbaru.
 
 ## `builder_preview` — cek dan jalankan preview
 
@@ -392,6 +420,29 @@ juga masuk ke `builder_get_errors`. Kasus khusus yang dibalas jujur:
 > seperti itu build APK tetap lewat shell manual (errornya tetap akan
 > tercatat di `builder_get_errors` lewat hook shell).
 
+## `builder_clean` — bersihkan dist dan cache preview
+
+Input: `{}` → Output: `{ "ok": true, "removed": ["dist/", "node_modules/.vite/", …] }`
+
+Menghapus tepat artefak hasil generate berikut (yang ada saja; tidak ada
+sama sekali yang dihapus tetap `ok:true` dengan `removed:[]`, jadi aman
+dipanggil berulang):
+
+- Direktori output web terdeteksi (`detectWebOutDir`: `dist/`, `build/`,
+  `out/`, `.output/`, … sesuai proyek).
+- `node_modules/.vite`, `node_modules/.cache`, `.vite`, `.svelte-kit`,
+  `.nuxt`, `.angular/cache`.
+- File screenshot terakhir (`<tmpdir>/builder-preview.png`, tercatat apa
+  adanya di `removed`).
+
+Pengaman: source tidak pernah disentuh; target symlink hanya link-nya
+yang dihapus (isi di luar proyek selamat), target yang realpath-nya
+keluar proyek dilewati. Dev server preview yang di-start plugin
+dihentikan dulu dan state preview direset — panggilan `builder_preview`
+berikutnya menjalankan server segar. Cache milik dev server yang
+dijalankan di luar plugin tidak bisa dihentikan paksa; setelah clean
+seperti itu, restart servernya manual.
+
 ---
 
 ## Workflow yang disarankan
@@ -399,7 +450,8 @@ juga masuk ke `builder_get_errors`. Kasus khusus yang dibalas jujur:
 Loop kerja UI/painter yang hemat token:
 
 1. `builder_list_files` — lihat struktur proyek dulu bila belum tahu file-nya (sekali per sesi biasanya cukup).
-2. `builder_write_file` — tulis/perbarui file UI (tervalidasi).
+2. `builder_write_file` — tulis/perbarui file UI (tervalidasi); untuk file painter/SVG yang sudah ada dari luar, `builder_check_painter` dulu sebelum preview.
+   Bila cache/dist terasa basi, `builder_clean` (sekali jalan) lalu preview segar.
 3. `builder_preview` — pastikan preview hidup (sekali per sesi biasanya cukup).
 4. `builder_set_route` — arahkan ke halaman yang mau dicek, mis. `/camp/1`; bila perlu bandingkan tema, `builder_set_theme` dengan `dark` lalu `light`.
 5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya.

@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url"
 import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
 import { listProjectFiles } from "../src/files.ts"
 import { detectApkCommand, detectWebOutDir, findApk } from "../src/build.ts"
+import { validateXml } from "../src/svg.ts"
+import { checkPainter } from "../src/painter.ts"
+import { cleanProject } from "../src/clean.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
@@ -147,13 +150,15 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("sembilan tool terdaftar dengan nama builder_*", async () => {
+  test("sebelas tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
         "builder_build_apk",
         "builder_build_web",
+        "builder_check_painter",
+        "builder_clean",
         "builder_get_errors",
         "builder_list_files",
         "builder_preview",
@@ -518,6 +523,156 @@ describe("level 3: build_web / build_apk", () => {
     assert.match(parsed.error, /pubspec\.yaml/)
     const bad = (await call("builder_build_apk", { type: "sepia" })).parsed
     assert.equal(bad.ok, false)
+  })
+})
+
+describe("check_painter: syntax JS + SVG di disk", () => {
+  const VALID_SVG = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">',
+    "  <!-- lingkaran -->",
+    '  <circle cx="50" cy="50" r="40" fill="red" />',
+    "  <text x=\"10\" y='20'>Halo &amp; dunia</text>",
+    "</svg>",
+    "",
+  ].join("\n")
+
+  test("validateXml: SVG valid lolos; rusak kena dengan baris yang benar", () => {
+    assert.deepEqual(validateXml(VALID_SVG, "icon.svg", { requireSvgRoot: true }), [])
+
+    const mismatched = VALID_SVG.replace("</svg>", "</svege>")
+    const e1 = validateXml(mismatched, "icon.svg", { requireSvgRoot: true })
+    assert.equal(e1.length, 1)
+    assert.equal(e1[0].line, 6)
+    assert.match(e1[0].message, /tidak cocok/)
+
+    const unclosed = validateXml('<svg viewBox="0 0 1 1">\n  <circle r="1">\n', "icon.svg", { requireSvgRoot: true })
+    assert.match(unclosed[0].message, /tidak ditutup/)
+
+    const wrongRoot = validateXml("<html><body/></html>\n", "icon.svg", { requireSvgRoot: true })
+    assert.match(wrongRoot[0].message, /harus <svg>/)
+
+    const bareAmp = validateXml('<svg><text>a & b</text></svg>\n', "icon.svg", { requireSvgRoot: true })
+    assert.match(bareAmp[0].message, /entitas/)
+
+    const dupAttr = validateXml('<svg width="1" width="2"></svg>\n', "icon.svg", { requireSvgRoot: true })
+    assert.match(dupAttr[0].message, /ganda/)
+
+    const unquoted = validateXml("<svg width=1></svg>\n", "icon.svg", { requireSvgRoot: true })
+    assert.match(unquoted[0].message, /ber-quote/)
+
+    const strayText = validateXml("halo<svg/>", "icon.svg", { requireSvgRoot: true })
+    assert.match(strayText[0].message, /di luar elemen root/)
+  })
+
+  test("checkPainter dispatch: svg vs js vs unsupported", () => {
+    const root = tempRoot()
+    assert.equal(checkPainter(VALID_SVG, "icon.svg", root).valid, true)
+    assert.equal(checkPainter("const = 1\n", "painter.js", root).valid, false)
+    assert.equal(checkPainter("const x = 1\n", "painter.js", root).valid, true)
+    assert.equal(checkPainter("apa saja {", "notes.txt", root).supported, false)
+  })
+
+  test("builder_check_painter end-to-end: valid, invalid, hilang, di luar proyek, unsupported", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "assets"), { recursive: true })
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "assets/icon.svg"), VALID_SVG)
+    fs.writeFileSync(path.join(root, "src/painter.js"), "export const paint = 1\n")
+    fs.writeFileSync(path.join(root, "src/rusak.js"), "const = 1\n")
+    fs.writeFileSync(path.join(root, "readme.txt"), "halo\n")
+
+    const { call } = await loadPlugin(root)
+    assert.deepEqual((await call("builder_check_painter", { path: "assets/icon.svg" })).parsed, { ok: true, valid: true })
+    assert.deepEqual((await call("builder_check_painter", { path: "src/painter.js" })).parsed, { ok: true, valid: true })
+
+    const bad = (await call("builder_check_painter", { path: "src/rusak.js" })).parsed
+    assert.equal(bad.ok, true)
+    assert.equal(bad.valid, false)
+    assert.ok(bad.errors.some((e: any) => e.file === "src/rusak.js"))
+
+    const { parsed: errOut } = await call("builder_get_errors", {})
+    assert.ok(errOut.errors.some((e: any) => e.file === "src/rusak.js"))
+
+    const missing = (await call("builder_check_painter", { path: "src/hilang.js" })).parsed
+    assert.equal(missing.ok, false)
+    assert.equal(missing.valid, false)
+    assert.match(missing.error, /tidak ditemukan/)
+
+    const esc = (await call("builder_check_painter", { path: "../luar.svg" })).parsed
+    assert.equal(esc.ok, false)
+
+    const unsup = (await call("builder_check_painter", { path: "readme.txt" })).parsed
+    assert.equal(unsup.ok, false)
+    assert.match(unsup.error, /tidak didukung/)
+  })
+})
+
+describe("builder_clean", () => {
+  test("menghapus dist + cache preview, source utuh, idempotent", async () => {
+    const root = tempRoot()
+    for (const d of ["dist", "node_modules/.vite/deps", "node_modules/.cache", ".svelte-kit", "src"]) {
+      fs.mkdirSync(path.join(root, d), { recursive: true })
+    }
+    fs.writeFileSync(path.join(root, "dist/index.html"), "x")
+    fs.writeFileSync(path.join(root, "node_modules/.vite/deps/x.js"), "x")
+    fs.writeFileSync(path.join(root, "node_modules/.cache/y"), "x")
+    fs.writeFileSync(path.join(root, ".svelte-kit/z"), "x")
+    fs.writeFileSync(path.join(root, "src/app.ts"), "sumber berharga")
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", devDependencies: { vite: "^5" } }))
+
+    const { call } = await loadPlugin(root)
+    const shot = path.join(os.tmpdir(), "builder-preview.png")
+    fs.writeFileSync(shot, "png-palsu")
+
+    const { parsed } = await call("builder_clean", {})
+    assert.equal(parsed.ok, true)
+    assert.ok(parsed.removed.includes("dist/"), JSON.stringify(parsed.removed))
+    assert.ok(parsed.removed.includes("node_modules/.vite/"))
+    assert.ok(parsed.removed.includes("node_modules/.cache/"))
+    assert.ok(parsed.removed.includes(".svelte-kit/"))
+    assert.ok(parsed.removed.includes(shot))
+    assert.equal(fs.existsSync(path.join(root, "dist")), false)
+    assert.equal(fs.existsSync(shot), false)
+    assert.equal(fs.readFileSync(path.join(root, "src/app.ts"), "utf8"), "sumber berharga")
+
+    const again = (await call("builder_clean", {})).parsed
+    assert.deepEqual(again, { ok: true, removed: [] })
+  })
+
+  test("target symlink: hanya link yang dihapus, isi di luar proyek selamat", () => {
+    const root = tempRoot()
+    const outside = tempRoot()
+    fs.writeFileSync(path.join(outside, "penting.txt"), "jangan hapus")
+    fs.symlinkSync(outside, path.join(root, "dist"), "dir")
+    const r = cleanProject(root)
+    assert.deepEqual(r.removed, ["dist/"])
+    assert.equal(fs.readFileSync(path.join(outside, "penting.txt"), "utf8"), "jangan hapus")
+    assert.equal(fs.existsSync(path.join(root, "dist")), false)
+  })
+
+  test("clean menghentikan preview yang di-start plugin", async () => {
+    const root = tempRoot()
+    const port = await freePort()
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "x")
+    fs.writeFileSync(
+      path.join(root, "server.mjs"),
+      `import http from "node:http"\nhttp.createServer((_q,res)=>res.end("halo")).listen(${port}, "127.0.0.1")\n`,
+    )
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", scripts: { dev: "node server.mjs" } }))
+    const { call, cleanup } = await loadPlugin(root, { previewTimeoutMs: 20000 })
+    try {
+      const up = (await call("builder_preview", { port })).parsed
+      assert.equal(up.running, true, JSON.stringify(up))
+      const cleaned = (await call("builder_clean", {})).parsed
+      assert.equal(cleaned.ok, true)
+      assert.ok(cleaned.removed.includes("dist/"))
+      await new Promise((r) => setTimeout(r, 400))
+      await assert.rejects(fetch(`http://127.0.0.1:${port}/`))
+    } finally {
+      cleanup()
+    }
   })
 })
 

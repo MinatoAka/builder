@@ -18,6 +18,7 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | Tool | Fungsi singkat |
 |---|---|
 | `builder_write_file` | Tulis file UI dengan cek path di dalam proyek + validasi syntax JS/TS/JSX sebelum menulis. File rusak ditolak, HMR menerima file utuh (tulis atomik). |
+| `builder_check_painter` | Cek syntax file painter JS/TS atau SVG yang sudah ada di disk sebelum preview → `{ok, valid}`. |
 | `builder_preview` | Cek dev server jalan atau belum (port dari config/5173); bila mati, menjalankan script dev dari `package.json` sampai merespons. |
 | `builder_screenshot` | Ambil PNG preview yang sedang jalan (Chrome/Chromium headless) dan balikkan gambarnya ke model — mata AI, bukan tebakan dari kode. Butuh browser terinstall. |
 | `builder_get_errors` | Error build/syntax sebagai daftar rapi `{file, line, message}` (maks. 20) dari validasi write, log shell, buffer preview, dan probe Vite. |
@@ -26,6 +27,7 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_list_files` | Lihat struktur proyek (path relatif, direktori berat dikecualikan) — AI tidak nebak nama file. |
 | `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
+| `builder_clean` | Bersihkan output dir web terdeteksi (`dist/` dst.), `node_modules/.vite`, dan cache preview/build lain. Source tidak disentuh. |
 
 ## Struktur
 
@@ -34,15 +36,18 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 9 tool, hook shell
+│   ├── index.ts               Registrasi plugin, 11 tool, hook shell
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
 │   ├── preview.ts             Probe HTTP, deteksi port/script, auto-start dev server
 │   ├── screenshot.ts          Cari browser + Chrome headless --screenshot
 │   ├── files.ts               Penelusuran struktur proyek untuk list_files
-│   └── build.ts               Eksekusi build web/APK + deteksi artefak
-├── test/builder.test.ts       33 test (pure logic + wiring + auto-start/build asli)
+│   ├── build.ts               Eksekusi build web/APK + deteksi artefak
+│   ├── painter.ts             Dispatch cek painter: JS/TS atau SVG/XML
+│   ├── svg.ts                 Validator XML/SVG (tag, atribut, entitas, root)
+│   └── clean.ts               Penghapusan artefak/cache untuk builder_clean
+├── test/builder.test.ts       39 test (pure logic + wiring + auto-start/build asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

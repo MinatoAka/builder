@@ -183,6 +183,40 @@ jalur sukses APK dengan Flutter/Gradle sungguhan belum teruji karena
 tidak ada Flutter SDK maupun proyek Android di mesin pengembangan —
 yang teruji adalah seluruh rantai plugin-nya lewat `flutter` palsu.
 
+## Susulan: check_painter (level 1) + clean (level 3)
+
+Dua tool susulan setelah level 3: `builder_check_painter` melengkapi
+level 1, `builder_clean` melengkapi level 3. Test baru: 6 test
+(3 check_painter + 3 clean) — total menjadi **39 test, 11 suites,
+semua lulus**, typecheck bersih.
+
+Yang dicakup:
+
+- `validateXml`: SVG valid lolos; tag penutup tidak cocok kena di baris
+  yang benar; tag tak tertutup, root bukan `<svg>`, `&` telanjang,
+  atribut ganda, atribut tanpa quote, dan teks di luar root semuanya
+  ditolak dengan pesan + baris. Bug yang ketahuan test di sini: regex
+  nama tag menyisipkan anchor `^` di tengah pola sehingga semua tag
+  pembuka awalnya ditolak — diperbaiki, lalu seluruh kasus di atas lulus.
+- `checkPainter` dispatch svg/js/unsupported, dan end-to-end lewat tool:
+  SVG valid, JS valid, JS rusak (error masuk `builder_get_errors` dan
+  terganti setelah file diperbaiki), file hilang, path di luar proyek,
+  dan format `.txt` yang tidak didukung.
+- `builder_clean`: `dist/` + `node_modules/.vite` + `node_modules/.cache`
+  + `.svelte-kit` + file screenshot temp terhapus dan tercatat di
+  `removed`, source utuh, panggilan kedua `removed:[]`; target berupa
+  symlink hanya link-nya yang dihapus (file di luar proyek selamat);
+  preview hasil auto-start terbukti mati setelah clean (fetch ke
+  port-nya ditolak).
+
+Smoke test runtime (katalog Code Mode sesi ini langsung berubah):
+
+```json
+{ "js": { "ok": true, "valid": true } }
+{ "missing": { "ok": false, "valid": false, "error": "file tidak ditemukan: builder/src/tidak-ada.svg" } }
+{ "cleaned": { "ok": true, "removed": [] } }
+```
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

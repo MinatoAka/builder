@@ -15,6 +15,9 @@ src/
   screenshot.ts  Pencarian biner browser + Chrome headless --screenshot
   files.ts       Penelusuran struktur proyek untuk builder_list_files
   build.ts       Eksekusi build + deteksi direktori web & file APK
+  painter.ts     Dispatch cek_painter: JS/TS (syntax.ts) atau SVG/XML (svg.ts)
+  svg.ts         Validator XML/SVG: tag seimbang, atribut, entitas, root <svg>
+  clean.ts       Target & penghapusan artefak/cache untuk builder_clean
 test/
   builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
 ```
@@ -165,6 +168,27 @@ meneruskan log mentah ke model.
   field `errors` maksimal 20 item. Parser kini juga mengenali pola
   Kotlin `e: file://…`, analyzer Dart `error • pesan • file:line`, dan
   baris generik Gradle (`FAILURE:`, `What went wrong`, `Execution failed`).
+
+### builder_check_painter
+
+`checkPainter` (`src/painter.ts`) meng-dispath berdasarkan ekstensi:
+`.svg`/`.xml` ke `validateXml` (`src/svg.ts`, parser token-level dengan
+stack tag + nomor baris dari peta line-start; error pertama yang
+ditemukan dikembalikan — cukup untuk loop perbaikan), file JS/TS ke
+`checkSyntax` yang sama dengan `builder_write_file`. Hasil invalid
+menulis ke `ErrorStore` (menggantikan error file itu), hasil valid
+membersihkannya. `checked:false` (parser JS tidak tersedia) dilaporkan
+sebagai "valid tidak diklaim", bukan valid palsu.
+
+### builder_clean
+
+`cleanProject` (`src/clean.ts`) menghapus daftar tetap: output dir web
+terdeteksi + `node_modules/.vite`, `node_modules/.cache`, `.vite`,
+`.svelte-kit`, `.nuxt`, `.angular/cache`. Setiap target divalidasi:
+di dalam root, symlink hanya di-unlink (target luar proyek tidak
+disentuh), realpath induk harus di dalam root. Tool-nya menghentikan
+preview hasil start plugin dan me-reset `PreviewState` sebelum
+menghapus, dan ikut menghapus file screenshot temp terakhir.
 
 ## Parser error (errors.ts)
 

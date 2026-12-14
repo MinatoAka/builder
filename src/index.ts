@@ -8,6 +8,8 @@ import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
 import { detectApkCommand, detectWebOutDir, findApk, runCommand, type ApkType } from "./build.ts"
+import { checkPainter } from "./painter.ts"
+import { cleanProject } from "./clean.ts"
 import { takeScreenshot } from "./screenshot.ts"
 import { listProjectFiles } from "./files.ts"
 
@@ -392,7 +394,80 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, apk }, { via: cmd.via, type })
   }
 
-  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk }
+  const checkPainterTool = async (input: any) => {
+    const inputPath = typeof input?.path === "string" ? input.path : ""
+    if (!inputPath) return jsonResult({ ok: false, valid: false, error: "path harus string tidak kosong" })
+    const resolved = resolveInsideProject(root, inputPath)
+    if (!resolved.ok) return jsonResult({ ok: false, valid: false, error: resolved.error })
+
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(resolved.abs)
+    } catch {
+      return jsonResult({ ok: false, valid: false, error: `file tidak ditemukan: ${resolved.rel}` })
+    }
+    if (!stat.isFile()) return jsonResult({ ok: false, valid: false, error: `bukan file: ${resolved.rel}` })
+
+    let content: string
+    try {
+      content = fs.readFileSync(resolved.abs, "utf8")
+    } catch (err) {
+      return jsonResult({ ok: false, valid: false, error: `gagal membaca file: ${(err as Error).message}` })
+    }
+
+    const result = checkPainter(content, resolved.rel, root)
+    if (!result.supported) {
+      return jsonResult({
+        ok: false,
+        valid: false,
+        error: `format tidak didukung untuk dicek (perlu JS/TS/SVG/XML): ${resolved.rel}`,
+      })
+    }
+    if (!result.checked) {
+      return jsonResult({
+        ok: true,
+        valid: false,
+        error: "syntax file ini tidak bisa diperiksa di lingkungan ini (parser tidak tersedia) — valid tidak diklaim",
+      }, { via: result.via })
+    }
+    if (!result.valid) {
+      store.add(result.errors, [resolved.rel])
+      return jsonResult(
+        { ok: true, valid: false, errors: result.errors },
+        { via: result.via },
+      )
+    }
+    store.clearFile(resolved.rel)
+    return jsonResult({ ok: true, valid: true }, { via: result.via })
+  }
+
+  const cleanTool = async (input: any) => {
+    void input
+    // Cache preview tidak bisa dibersihkan dengan aman selagi dev server
+    // hasil start plugin masih berjalan — matikan dulu (process-group).
+    stopPreview(state.preview)
+    state.preview = { output: "" }
+
+    const { removed, failures } = cleanProject(root)
+
+    // File screenshot terakhir adalah cache preview juga.
+    const shot = path.join(os.tmpdir(), "builder-preview.png")
+    try {
+      if (fs.existsSync(shot)) {
+        fs.unlinkSync(shot)
+        removed.push(shot)
+      }
+    } catch {
+      failures.push(`${shot}: gagal menghapus file screenshot`)
+    }
+
+    if (failures.length) {
+      return jsonResult({ ok: false, removed, error: failures.join("; ") })
+    }
+    return jsonResult({ ok: true, removed })
+  }
+
+  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk, checkPainter: checkPainterTool, clean: cleanTool }
 }
 
 export default Plugin.define({
@@ -417,7 +492,7 @@ export default Plugin.define({
       editor.namespace({
         name: "builder",
         description:
-          "Builder tools for UI files: validated write, preview check/start, route/theme state, screenshot, filtered errors, file listing, web/APK builds",
+          "Builder tools for UI files: validated write, painter/SVG check, preview check/start, route/theme state, screenshot, filtered errors, file listing, web/APK builds",
       })
       editor.add({
         name: "write_file",
@@ -636,6 +711,50 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.buildApk,
+      })
+      editor.add({
+        name: "check_painter",
+        description:
+          "Validate an existing painter (JS/TS) or SVG file's syntax before preview, without modifying it. Returns {ok, valid} plus filtered errors when invalid.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "File path inside the project to check" },
+          },
+          required: ["path"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            valid: { type: "boolean" },
+            errors: { type: "array", items: errorItemSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "valid"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.checkPainter,
+      })
+      editor.add({
+        name: "clean",
+        description:
+          "Clean generated artifacts: the detected web output dir (dist/ etc.), node_modules/.vite and other preview/build caches. Stops a plugin-started preview server first. Source files are never touched.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            removed: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok", "removed"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.clean,
       })
     })
 

@@ -88,6 +88,31 @@ persis `light`/`dark` huruf kecil.
   mendalam jalankan build yang sama lewat shell dan baca log-nya di luar
   konteks model.
 
+## builder_check_painter: valid:false padahal file-nya biasa saja
+
+- **SVG**: validator menuntut XML yang well-formed dan root `<svg>` —
+  HTML-SVG yang longgar (atribut tanpa quote, tag tak tertutup, `&`
+  telanjang, root `<html>`) memang ditolak, dengan nomor barisnya.
+  Validator mengembalikan error pertama; perbaiki, cek lagi.
+- **JS/TS**: bila parser tidak tersedia (tidak ada runtime Bun,
+  TypeScript proyek belum terinstall, file ESM) balasannya
+  "valid tidak diklaim" — bukan vonis rusak. Install TypeScript di
+  proyek (`npm i -D typescript`), atau andalkan probe Vite lewat
+  `builder_get_errors`.
+- Format di luar JS/TS/SVG/XML ditolak dengan `ok:false` + penjelasan.
+
+## builder_clean: removed kosong / preview terasa mati setelah clean
+
+- `removed:[]` dengan `ok:true` berarti target-target itu memang tidak
+  ada di disk — clean idempotent, aman dipanggil ulang.
+- Clean menghentikan dev server yang di-start plugin (cache-nya tidak
+  bisa dibersihkan dengan aman selagi berjalan). Panggil
+  `builder_preview` lagi untuk server segar. Dev server yang kamu
+  jalankan sendiri di luar plugin tidak dihentikan, tapi restart manual
+  tetap disarankan setelah cache-nya dihapus.
+- Direktori di luar daftar target (mis. `build/` Android, `.dart_tool`)
+  tidak disentuh tool ini.
+
 ## builder_preview: "tidak ada script dev/start/preview"
 
 `package.json` proyek tidak punya ketiga script itu, atau `package.json`
