@@ -1,6 +1,6 @@
 {
   "name": "opencode-builder",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Builder tools untuk OpenCode: tulis file UI dengan validasi, cek/auto-start preview, screenshot mata AI, dan error rapi terfilter.",
   "type": "module",
   "license": "MIT",

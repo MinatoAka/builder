@@ -1170,7 +1170,7 @@ export default Plugin.define({
       editor.add({
         name: "audit_performance",
         description:
-          "Report the web build output size in KB and the preview page load time in ms (current route if set by builder_set_route).",
+          "Report the web build output size in KB and the preview page load time in ms (current route if set by builder_set_route). For code hotspots (N+1, blocking calls) use reviewer_performance.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
@@ -1260,7 +1260,7 @@ export default Plugin.define({
       editor.add({
         name: "audit_web_security",
         description:
-          "Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, route for the running preview, or both.",
+          "Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, route for the running preview, or both. For hardcoded secrets use builder_audit_secrets; for general code-security patterns use reviewer_security.",
         input: {
           type: "object",
           properties: {
