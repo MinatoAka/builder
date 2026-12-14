@@ -21,6 +21,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
+import { auditTuiText, displayWidth } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -100,6 +101,7 @@ describe("auto-hide per grup (context hook)", () => {
       builder_audit_secrets: {},
       builder_audit_layout: {},
       builder_clean: {},
+      builder_tui_capture: {},
       read: {},
     },
     messages: [{ role: "user", content: [{ type: "text", text }] }],
@@ -115,6 +117,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.equal(ev.tools.builder_build_web, undefined)
     assert.equal(ev.tools.builder_audit_secrets, undefined)
     assert.equal(ev.tools.builder_clean, undefined)
+    assert.equal(ev.tools.builder_tui_capture, undefined)
     assert.ok(ev.tools.read)
   })
 
@@ -137,6 +140,10 @@ describe("auto-hide per grup (context hook)", () => {
     const cleanEv = mkEvent("s1", "bersihkan cache dist dulu")
     await hooks.context(cleanEv)
     assert.ok(cleanEv.tools.builder_clean)
+
+    const tuiEv = mkEvent("s1", "tangkap layar terminal TUI ini")
+    await hooks.context(tuiEv)
+    assert.ok(tuiEv.tools.builder_tui_capture)
 
     const other = mkEvent("s2", "tambahkan fitur login baru")
     await hooks.context(other)
@@ -239,7 +246,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("dua puluh tool terdaftar dengan nama builder_*", async () => {
+  test("dua puluh tiga tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -263,6 +270,9 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_screenshot",
         "builder_set_route",
         "builder_set_theme",
+        "builder_tui_audit",
+        "builder_tui_capture",
+        "builder_tui_keys",
         "builder_write_file",
       ],
     )
@@ -1406,6 +1416,62 @@ describe("level 5: audit_web_security", () => {
     } finally {
       server.close()
     }
+  })
+})
+
+describe("builder TUI: audit murni + capture/keys via tmux", () => {
+  test("displayWidth + auditTuiText: overflow, CJK lebar, garbled, layar kosong", () => {
+    assert.equal(displayWidth("halo"), 4)
+    assert.equal(displayWidth("你好"), 4)
+    const text = ["pendek", "x".repeat(50), "你".repeat(11), "ada \uFFFD rusak"].join("\n")
+    const r = auditTuiText(text, 20)
+    assert.ok(r.issues.some((i) => i.type === "overflow" && i.line === 2), JSON.stringify(r.issues))
+    assert.ok(r.issues.some((i) => i.type === "overflow" && i.line === 3))
+    assert.ok(r.issues.some((i) => i.type === "garbled" && i.line === 4))
+    assert.ok(auditTuiText("   \n  ", 80).issues.some((i) => i.type === "empty_screen"))
+  })
+
+  test("capture → keys → audit pada skrip TUI contoh (atau jujur tanpa tmux)", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "menu.sh")
+    fs.writeFileSync(
+      script,
+      "#!/bin/sh\nprintf 'Menu Utama\\n1. Mulai\\n2. Keluar\\n'\nread -r kunci\nprintf 'Dipilih: %s\\n' \"$kunci\"\nsleep 30\n",
+    )
+    fs.chmodSync(script, 0o755)
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["sh", script], cols: 40, rows: 10, waitMs: 4000 })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux/)
+        return
+      }
+      assert.match(cap.screen, /Menu Utama/)
+      assert.match(cap.screen, /Mulai/)
+
+      const { parsed: after } = await call("builder_tui_keys", { session: cap.session, keys: ["1", "Enter"], waitMs: 3000 })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.match(after.screen, /Dipilih: 1/)
+
+      const { parsed: audit } = await call("builder_tui_audit", { session: cap.session })
+      assert.equal(audit.ok, true)
+      assert.equal(audit.cols, 40)
+
+      const { parsed: stopped } = await call("builder_tui_capture", { session: cap.session, stop: true })
+      assert.equal(stopped.stopped, true)
+      const { parsed: gone } = await call("builder_tui_keys", { session: cap.session, keys: ["1"] })
+      assert.equal(gone.ok, false)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("tui_capture menolak sesi asing dan command tak valid", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed: unknown } = await call("builder_tui_keys", { session: "bukan-sesi-kita", keys: ["q"] })
+    assert.equal(unknown.ok, false)
+    const { parsed: badCols } = await call("builder_tui_capture", { command: ["true"], cols: 5 })
+    assert.equal(badCols.ok, false)
   })
 })
 

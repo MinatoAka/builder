@@ -328,6 +328,18 @@ tampil; niat build/audit/clean mengaktifkan grupnya masing-masing
 secara sticky per sesi (sesi lain tetap tersembunyi); dan
 `forceOn`/`autoHide: false` menampilkan semuanya tanpa deteksi.
 
+## Builder TUI (v0.8.0)
+
+Total test menjadi **69** setelah suite TUI: audit teks murni
+(overflow dengan lebar CJK, garbled U+FFFD, layar kosong) dan
+integration capture → keys → audit pada skrip menu sungguhan lewat
+tmux (atau jalur jujur "tmux tidak ditemukan" bila binary-nya absen).
+Dua hal ketahuan saat pengembangan dan diperbaiki: polling layar
+untuk `tui_keys` sekarang menunggu snapshot *berubah* dari sebelum
+key dikirim (bukan sekadar tidak kosong), dan helper `tmux` yang
+gagal menemukan binary mengembalikan bentuk hasil yang sama
+lengkapnya dengan jalur sukses.
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

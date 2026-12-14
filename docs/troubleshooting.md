@@ -9,6 +9,22 @@ terdeteksi dari pesanmu (mis. "build production", "audit keamanan",
 `"forceOn": true` atau `"autoHide": false` di opsi plugin pada
 config proyek itu.
 
+## builder_tui_*: "tmux tidak ditemukan" / sesi tidak dikenal
+
+- Tool TUI butuh binary `tmux` di PATH (di Termux: `pkg install tmux`;
+  di Debian/Ubuntu: `apt install tmux`). Tanpa itu capture/keys/audit
+  membalas `ok:false` dengan penjelasan itu — tool web lain tidak
+  terpengaruh.
+- Hanya sesi yang dibuat `builder_tui_capture` pada instance plugin
+  ini yang bisa di-capture ulang/di-kirim key/di-audit live; sesi
+  tmux asing (buatanmu sendiri di terminal) sengaja ditolak supaya
+  plugin tidak mengendalikan sesi yang bukan miliknya. Pakai capture
+  baru, atau `builder_tui_audit` dengan teks `screen` tempelan.
+- Bila aplikasi TUI-nya langsung keluar (mis. `go run .` gagal
+  compile), capture membalas sesi tidak ada lagi — periksa log
+  error compile-nya lewat `builder_get_errors` atau jalankan
+  perintah yang sama di terminal biasa dulu.
+
 ## Plugin tidak muncul
 
 **Gejala:** `opencode plugin list` tidak menampilkan `builder`, atau tool

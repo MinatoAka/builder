@@ -612,6 +612,35 @@ Memakai parser manifest yang sama dengan `builder_audit_apk` (tanpa
 
 ---
 
+## Builder untuk TUI (terminal UI)
+
+Untuk proyek CLI/TUI (mis. aplikasi Go berbasis terminal), builder
+punya padanan terminal dari screenshot web — tiga tool yang bekerja
+lewat sesi **tmux** asli (PTY sungguhan), masuk grup auto-hide `tui`
+(muncul saat niat TUI/terminal terdeteksi):
+
+- **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, stop?}` →
+  `{ok, session, stopped, cols, rows, lines, screen}`. Tanpa `session`,
+  menjalankan `command` (array argv, tanpa shell) di pane baru —
+  default `go run .` bila ada `go.mod`. Dengan `session`, menangkap
+  ulang sesi yang dibuat panggilan sebelumnya. Polling sampai layar
+  tidak kosong atau `waitMs` habis. `stop: true` mematikan sesi
+  sesudah capture.
+- **`builder_tui_keys`** `{session, keys, waitMs?, stop?}` — mengirim
+  key (nama key tmux seperti `Enter`/`Down`, atau teks literal)
+  lalu menunggu sampai layarnya *berubah* dari snapshot sebelum kirim,
+  dan mengembalikan layar terbaru.
+- **`builder_tui_audit`** `{session? | screen?, cols?}` — memeriksa
+  snapshot layar (live dari sesi atau teks tempel): baris yang lebih
+  lebar dari terminal (dihitung dengan lebar display CJK/emoji),
+  karakter pengganti U+FFFD, sisa karakter kontrol, dan layar kosong.
+
+Prasyarat: binary `tmux` di PATH (`apt install tmux`; di Termux
+`pkg install tmux`). Hanya sesi yang dibuat tool ini yang bisa
+dikendalikan/dikirim key — sesi tmux asing ditolak. Sesi yang masih
+hidup dibersihkan saat plugin unload, dan `stop: true` tersedia di
+capture/keys bila kamu ingin siklus pendek yang deterministik.
+
 ## Workflow yang disarankan
 
 Loop kerja UI/painter yang hemat token:
