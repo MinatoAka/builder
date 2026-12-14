@@ -18,8 +18,12 @@ import { fetchWithTimeout } from "./http.ts"
 import { takeScreenshot } from "./screenshot.ts"
 import { listProjectFiles } from "./files.ts"
 import {
+  ansiColorStats,
   auditTuiText,
   captureTuiSession,
+  GRADIENT_PRESETS,
+  gradientGoSnippet,
+  gradientText,
   killTuiSession,
   renderTuiHtml,
   sendTuiKeys,
@@ -68,6 +72,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_tui_keys",
   "builder_tui_audit",
   "builder_tui_render",
+  "builder_tui_gradient",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -1075,6 +1080,53 @@ function buildTools(state: State) {
     })
   }
 
+  const tuiGradient = async (input: any) => {
+    const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const text = typeof input?.text === "string" ? input.text : ""
+    if (!text.trim()) {
+      return jsonResult({ ok: false, ansi: "", plain: "", error: "text wajib diisi dan tidak boleh kosong" })
+    }
+    if (text.length > 2000) {
+      return jsonResult({ ok: false, ansi: "", plain: "", error: "text terlalu panjang (maks. 2000 karakter)" })
+    }
+    const strList = (v: unknown): string[] | undefined =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined
+    const direction = str(input?.direction) || undefined
+    if (direction && direction !== "horizontal" && direction !== "vertical" && direction !== "diagonal") {
+      return jsonResult({ ok: false, ansi: "", plain: "", error: 'direction harus "horizontal", "vertical", atau "diagonal"' })
+    }
+    const mode = str(input?.mode) || undefined
+    if (mode && mode !== "truecolor" && mode !== "256") {
+      return jsonResult({ ok: false, ansi: "", plain: "", error: 'mode harus "truecolor" atau "256"' })
+    }
+    let ansi: string
+    try {
+      ansi = gradientText(text, {
+        from: str(input?.from) || undefined,
+        to: str(input?.to) || undefined,
+        stops: strList(input?.stops),
+        preset: str(input?.preset) || undefined,
+        direction: direction as "horizontal" | "vertical" | "diagonal" | undefined,
+        mode: mode as "truecolor" | "256" | undefined,
+        background: input?.background === true,
+      })
+    } catch (err) {
+      return jsonResult({ ok: false, ansi: "", plain: "", error: (err as Error).message })
+    }
+    const output: Record<string, unknown> = {
+      ok: true,
+      ansi,
+      plain: stripAnsi(text),
+      html: renderTuiHtml(ansi, { title: str(input?.title) || "TUI Gradient" }),
+      colors: ansiColorStats(ansi),
+    }
+    if (input?.language === "go") {
+      output.snippet_go = gradientGoSnippet()
+      output.presets = Object.keys(GRADIENT_PRESETS)
+    }
+    return jsonResult(output)
+  }
+
   return {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
@@ -1083,7 +1135,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient,
   }
 }
 
@@ -1847,6 +1899,45 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiRender,
+      })
+      editor.add({
+        name: "tui_gradient",
+        description:
+          "Generate gradient-colored text: per-character ANSI truecolor (or 256-color) interpolation across preset/stops/from-to colors, horizontal/vertical/diagonal. Returns the ansi string, its HTML preview (same page as tui_render), and color stats. With language:\"go\" it also returns snippet_go — a dependency-free Go package (tuigradient.Text / PresetText / Gradient) implementing the same gradient for Go TUI apps; paste it into e.g. internal/tuigradient/gradient.go.",
+        input: {
+          type: "object",
+          properties: {
+            text: { type: "string", description: "Plain text to colorize (max 2000 chars; existing ANSI is stripped)" },
+            from: { type: "string", description: "Start color hex #rrggbb (with to)" },
+            to: { type: "string", description: "End color hex #rrggbb (with from)" },
+            stops: { type: "array", items: { type: "string" }, description: "2-8 hex stops across the gradient (overrides from/to)" },
+            preset: { type: "string", description: "Preset name: sunset, ocean, aurora, forest, ember, mono (overrides stops/from/to)" },
+            direction: { type: "string", enum: ["horizontal", "vertical", "diagonal"], description: "Gradient direction (default horizontal)" },
+            mode: { type: "string", enum: ["truecolor", "256"], description: "truecolor RGB sequences (default) or quantized 256-color sequences" },
+            background: { type: "boolean", description: "Color the background instead of the foreground" },
+            language: { type: "string", enum: ["ansi", "go"], description: "\"go\" also returns snippet_go: a stdlib-only Go tuigradient package with the same gradient logic" },
+            title: { type: "string", description: "HTML preview title (default: TUI Gradient)" },
+          },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            ansi: { type: "string" },
+            plain: { type: "string" },
+            html: { type: "string" },
+            colors: { type: "object", additionalProperties: true },
+            snippet_go: { type: "string" },
+            presets: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiGradient,
       })
     })
 

@@ -122,6 +122,329 @@ export function ansiColorStats(text: string): AnsiColorStats {
   return { fg_colors: fg.size, bg_colors: bg.size, truecolor, bold, dim, italic, underline }
 }
 
+export interface RgbColor {
+  r: number
+  g: number
+  b: number
+}
+
+/** Parse "#rgb", "#rrggbb", atau "rgb(r, g, b)" menjadi komponen RGB. */
+export function parseHexColor(input: string): RgbColor {
+  const s = input.trim()
+  const hex = s.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/)
+  if (hex) {
+    const h = hex[1]
+    if (h.length === 3) {
+      return {
+        r: parseInt(h[0] + h[0], 16),
+        g: parseInt(h[1] + h[1], 16),
+        b: parseInt(h[2] + h[2], 16),
+      }
+    }
+    return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) }
+  }
+  const rgb = s.match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i)
+  if (rgb) {
+    const [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+    if (r <= 255 && g <= 255 && b <= 255) return { r, g, b }
+  }
+  throw new Error(`warna tidak valid: ${input} (pakai format #rrggbb atau rgb(r,g,b))`)
+}
+
+/** Tema gradasi siap pakai: array stop hex dari warna awal ke akhir. */
+export const GRADIENT_PRESETS: Record<string, string[]> = {
+  sunset: ["#ff9966", "#ff5e62"],
+  ocean: ["#00c9ff", "#0072ff"],
+  aurora: ["#00ffa3", "#03a5fc", "#a100ff"],
+  forest: ["#11998e", "#38ef7d"],
+  ember: ["#f59e0b", "#ef4444", "#7c2d12"],
+  mono: ["#f8fafc", "#64748b"],
+}
+
+function gradientStops(opts: GradientOptions): RgbColor[] {
+  let raw: string[] | undefined
+  if (opts.preset) {
+    raw = GRADIENT_PRESETS[opts.preset.trim().toLowerCase()]
+    if (!raw) {
+      throw new Error(
+        `preset gradasi tidak dikenal: ${opts.preset} (pilihan: ${Object.keys(GRADIENT_PRESETS).join(", ")})`,
+      )
+    }
+  } else if (opts.stops && opts.stops.length >= 2) {
+    raw = opts.stops
+  } else if (opts.from && opts.to) {
+    raw = [opts.from, opts.to]
+  }
+  if (!raw || raw.length < 2) {
+    throw new Error("gradasi butuh minimal dua warna: preset, stops, atau from+to")
+  }
+  return raw.map(parseHexColor)
+}
+
+function colorAtStops(stops: RgbColor[], t: number): RgbColor {
+  const clamped = Math.min(1, Math.max(0, t))
+  const pos = clamped * (stops.length - 1)
+  const idx = Math.min(stops.length - 2, Math.floor(pos))
+  const frac = pos - idx
+  const a = stops[idx]
+  const b = stops[idx + 1]
+  return {
+    r: Math.round(a.r + (b.r - a.r) * frac),
+    g: Math.round(a.g + (b.g - a.g) * frac),
+    b: Math.round(a.b + (b.b - a.b) * frac),
+  }
+}
+
+/** Kuantisasi RGB ke indeks palet 256 terdekat (16 warna dasar + kubus 6x6x6 + grayscale). */
+export function quantize256(c: RgbColor): number {
+  let best = 0
+  let bestDist = Infinity
+  const consider = (idx: number, p: RgbColor) => {
+    const d = (c.r - p.r) ** 2 + (c.g - p.g) ** 2 + (c.b - p.b) ** 2
+    if (d < bestDist) {
+      bestDist = d
+      best = idx
+    }
+  }
+  ANSI16.forEach((hex, i) => consider(i, parseHexColor(hex)))
+  const levels = [0, 95, 135, 175, 215, 255]
+  for (let r = 0; r < 6; r++)
+    for (let g = 0; g < 6; g++)
+      for (let b = 0; b < 6; b++) consider(16 + r * 36 + g * 6 + b, { r: levels[r], g: levels[g], b: levels[b] })
+  for (let i = 0; i < 24; i++) {
+    const v = 8 + i * 10
+    consider(232 + i, { r: v, g: v, b: v })
+  }
+  return best
+}
+
+export interface GradientOptions {
+  from?: string
+  to?: string
+  stops?: string[]
+  preset?: string
+  direction?: "horizontal" | "vertical" | "diagonal"
+  mode?: "truecolor" | "256"
+  background?: boolean
+}
+
+function graphemesOf(text: string): string[] {
+  const Segmenter = (Intl as any).Segmenter as any
+  if (typeof Segmenter === "function") {
+    try {
+      return [...new Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((s: any) => String(s.segment))
+    } catch {}
+  }
+  return [...text]
+}
+
+/**
+ * Bungkus teks polos dengan escape ANSI gradasi per grapheme.
+ * Warna diinterpolasi antar-stop (preset/stops/from+to); arah
+ * horizontal per baris, vertikal antar baris, diagonal gabungan.
+ * Spasi/tab dibiarkan tanpa escape. Reset SGR di akhir tiap baris.
+ */
+export function gradientText(text: string, opts: GradientOptions = {}): string {
+  const stops = gradientStops(opts)
+  const direction = opts.direction ?? "horizontal"
+  const mode = opts.mode ?? "truecolor"
+  const bgCode = opts.background ? 48 : 38
+  const escapeFor = (c: RgbColor): string =>
+    mode === "256" ? `\u001b[${bgCode};5;${quantize256(c)}m` : `\u001b[${bgCode};2;${c.r};${c.g};${c.b}m`
+
+  const lines = stripAnsi(text).split("\n")
+  return lines
+    .map((line, li) => {
+      const segs = graphemesOf(line)
+      const y = lines.length > 1 ? li / (lines.length - 1) : 0
+      let out = ""
+      let usedEscape = false
+      segs.forEach((seg, gi) => {
+        if (/^\s+$/.test(seg)) {
+          out += seg
+          return
+        }
+        const x = segs.length > 1 ? gi / (segs.length - 1) : 0
+        const t = direction === "vertical" ? y : direction === "diagonal" ? (x + y) / 2 : x
+        out += escapeFor(colorAtStops(stops, t)) + seg
+        usedEscape = true
+      })
+      return usedEscape ? `${out}\u001b[0m` : out
+    })
+    .join("\n")
+}
+
+/**
+ * Hasilkan snippet Go mandiri (package tuigradient, hanya stdlib)
+ * yang menerapkan gradasi yang sama di dalam aplikasi Go — supaya
+ * proyek TUI Go (mis. bubbletea/lipgloss) bisa menempel helper ini
+ * sebagai folder internal/tuigradient/ dan memanggil Text/PresetText
+ * tanpa dependensi eksternal. Interpolasi Go bekerja per rune.
+ */
+export function gradientGoSnippet(): string {
+  const presetLines = Object.entries(GRADIENT_PRESETS)
+    .map(([name, stops]) => `\t"${name}": {${stops.map((s) => `"${s}"`).join(", ")}},`)
+    .join("\n")
+  return [
+    "// Package tuigradient: teks bergradasi warna ANSI untuk TUI Go.",
+    "// Hasil generasi tool builder_tui_gradient — tempel sebagai satu",
+    "// folder (mis. internal/tuigradient/gradient.go), lalu panggil",
+    "// tuigradient.Text(teks, tuigradient.Options{Preset: \"sunset\"}).",
+    "package tuigradient",
+    "",
+    'import ("fmt"; "strconv"; "strings")',
+    "",
+    "const (",
+    '\tHorizontal = "horizontal"',
+    '\tVertical   = "vertical"',
+    '\tDiagonal   = "diagonal"',
+    ")",
+    "",
+    "type Options struct {",
+    "\tStops     []string // berhenti eksplisit, mis. []string{\"#ff0000\", \"#0000ff\"}",
+    "\tPreset    string   // nama preset di bawah, mis. \"sunset\"",
+    "\tFrom, To  string   // dua warna ujung bila tidak memakai preset/stops",
+    "\tDirection string   // Horizontal (default), Vertical, Diagonal",
+    "\tMode256   bool     // true: kode 256-color; false: truecolor RGB",
+    "\tBackground bool    // true: warnai background, bukan foreground",
+    "}",
+    "",
+    "var Presets = map[string][]string{",
+    presetLines,
+    "}",
+    "",
+    "func parseHex(s string) ([3]int, error) {",
+    "\ts = strings.TrimSpace(s)",
+    "\th := strings.TrimPrefix(s, \"#\")",
+    "\tif len(h) == 3 {",
+    "\t\th = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})",
+    "\t}",
+    "\tif len(h) != 6 {",
+    "\t\treturn [3]int{}, fmt.Errorf(\"warna tidak valid: %s (pakai format #rrggbb)\", s)",
+    "\t}",
+    "\tvar c [3]int",
+    "\tfor i := 0; i < 3; i++ {",
+    "\t\tv, err := strconv.ParseInt(h[i*2:i*2+2], 16, 32)",
+    "\t\tif err != nil {",
+    "\t\t\treturn [3]int{}, fmt.Errorf(\"warna tidak valid: %s\", s)",
+    "\t\t}",
+    "\t\tc[i] = int(v)",
+    "\t}",
+    "\treturn c, nil",
+    "}",
+    "",
+    "func resolveStops(o Options) ([][3]int, error) {",
+    "\tvar raw []string",
+    "\tswitch {",
+    "\tcase o.Preset != \"\":",
+    "\t\tp, ok := Presets[o.Preset]",
+    "\t\tif !ok {",
+    "\t\t\treturn nil, fmt.Errorf(\"preset gradasi tidak dikenal: %s\", o.Preset)",
+    "\t\t}",
+    "\t\traw = p",
+    "\tcase len(o.Stops) >= 2:",
+    "\t\traw = o.Stops",
+    "\tcase o.From != \"\" && o.To != \"\":",
+    "\t\traw = []string{o.From, o.To}",
+    "\tdefault:",
+    "\t\treturn nil, fmt.Errorf(\"gradasi butuh minimal dua warna\")",
+    "\t}",
+    "\tstops := make([][3]int, len(raw))",
+    "\tfor i, s := range raw {",
+    "\t\tc, err := parseHex(s)",
+    "\t\tif err != nil {",
+    "\t\t\treturn nil, err",
+    "\t\t}",
+    "\t\tstops[i] = c",
+    "\t}",
+    "\treturn stops, nil",
+    "}",
+    "",
+    "func colorAt(stops [][3]int, t float64) [3]int {",
+    "\tif t < 0 { t = 0 }",
+    "\tif t > 1 { t = 1 }",
+    "\tpos := t * float64(len(stops)-1)",
+    "\tidx := int(pos)",
+    "\tif idx > len(stops)-2 { idx = len(stops) - 2 }",
+    "\tfrac := pos - float64(idx)",
+    "\ta, b := stops[idx], stops[idx+1]",
+    "\treturn [3]int{",
+    "\t\tint(float64(a[0]) + (float64(b[0])-float64(a[0]))*frac),",
+    "\t\tint(float64(a[1]) + (float64(b[1])-float64(a[1]))*frac),",
+    "\t\tint(float64(a[2]) + (float64(b[2])-float64(a[2]))*frac),",
+    "\t}",
+    "}",
+    "",
+    "var palette256 [][3]int",
+    "var palette16hex = []string{",
+    '\t"#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",',
+    '\t"#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"}',
+    "",
+    "func init() {",
+    "\tfor _, h := range palette16hex { c, _ := parseHex(h); palette256 = append(palette256, c) }",
+    "\tlevels := []int{0, 95, 135, 175, 215, 255}",
+    "\tfor _, r := range levels { for _, g := range levels { for _, b := range levels { palette256 = append(palette256, [3]int{r, g, b}) } } }",
+    "\tfor i := 0; i < 24; i++ { v := 8 + i*10; palette256 = append(palette256, [3]int{v, v, v}) }",
+    "}",
+    "",
+    "func quantize256(c [3]int) int {",
+    "\tbest, bestDist := 0, 1<<62",
+    "\tfor i, p := range palette256 {",
+    "\t\td := (c[0]-p[0])*(c[0]-p[0]) + (c[1]-p[1])*(c[1]-p[1]) + (c[2]-p[2])*(c[2]-p[2])",
+    "\t\tif d < bestDist { best, bestDist = i, d }",
+    "\t}",
+    "\treturn best",
+    "}",
+    "",
+    "// Text membungkus teks dengan escape ANSI gradasi per rune.",
+    "// Warna tidak valid menghasilkan teks asli apa adanya.",
+    "func Text(text string, o Options) string {",
+    "\tstops, err := resolveStops(o)",
+    "\tif err != nil { return text }",
+    "\tdir := o.Direction",
+    "\tif dir == \"\" { dir = Horizontal }",
+    "\tcode := 38",
+    "\tif o.Background { code = 48 }",
+    "\tescape := func(c [3]int) string {",
+    "\t\tif o.Mode256 { return fmt.Sprintf(\"\\x1b[%d;5;%dm\", code, quantize256(c)) }",
+    "\t\treturn fmt.Sprintf(\"\\x1b[%d;2;%d;%d;%dm\", code, c[0], c[1], c[2])",
+    "\t}",
+    "\tlines := strings.Split(text, \"\\n\")",
+    "\tfor li, line := range lines {",
+    "\t\trunes := []rune(line)",
+    "\t\ty := 0.0",
+    "\t\tif len(lines) > 1 { y = float64(li) / float64(len(lines)-1) }",
+    "\t\tvar b strings.Builder",
+    "\t\tused := false",
+    "\t\tfor gi, r := range runes {",
+    "\t\t\tif r == ' ' || r == '\\t' { b.WriteRune(r); continue }",
+    "\t\t\tx := 0.0",
+    "\t\t\tif len(runes) > 1 { x = float64(gi) / float64(len(runes)-1) }",
+    "\t\t\tt := x",
+    "\t\t\tswitch dir { case Vertical: t = y; case Diagonal: t = (x + y) / 2 }",
+    "\t\t\tb.WriteString(escape(colorAt(stops, t)))",
+    "\t\t\tb.WriteRune(r)",
+    "\t\t\tused = true",
+    "\t\t}",
+    "\t\tif used { b.WriteString(\"\\x1b[0m\") }",
+    "\t\tlines[li] = b.String()",
+    "\t}",
+    "\treturn strings.Join(lines, \"\\n\")",
+    "}",
+    "",
+    "// Gradient adalah jalan pintas dua warna.",
+    "func Gradient(text, from, to string) string {",
+    "\treturn Text(text, Options{From: from, To: to})",
+    "}",
+    "",
+    "// PresetText mewarnai teks dengan preset bernama.",
+    "func PresetText(text, preset string) string {",
+    "\treturn Text(text, Options{Preset: preset})",
+    "}",
+    "",
+  ].join("\n")
+}
+
 export function auditTuiText(
   text: string,
   cols: number,

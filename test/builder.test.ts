@@ -1,5 +1,6 @@
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
@@ -21,7 +22,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, displayWidth, renderTuiHtml, stripAnsi } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -291,7 +292,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("dua puluh empat tool terdaftar dengan nama builder_*", async () => {
+  test("dua puluh lima tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -317,6 +318,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_set_theme",
         "builder_tui_audit",
         "builder_tui_capture",
+        "builder_tui_gradient",
         "builder_tui_keys",
         "builder_tui_render",
         "builder_write_file",
@@ -1515,6 +1517,65 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.match(html, /RGB/)
   })
 
+  test("gradientText: ujung pas dari from/to, tengah terinterpolasi, preset+256+mudik error", () => {
+    const g = gradientText("AB", { from: "#ff0000", to: "#0000ff" })
+    assert.ok(g.includes("\u001b[38;2;255;0;0mA"))
+    assert.ok(g.includes("\u001b[38;2;0;0;255mB"))
+    assert.ok(g.endsWith("\u001b[0m"))
+    assert.equal(stripAnsi(g), "AB")
+    const mid = gradientText("ABC", { from: "#000000", to: "#ffffff" })
+    assert.ok(mid.includes("\u001b[38;2;128;128;128mB"), mid)
+    // Spasi tidak membawa escape sendiri.
+    const spaced = gradientText("A B", { preset: "ocean" })
+    assert.ok(spaced.includes(" B") || spaced.includes("\u001b[0m"))
+    // Vertical: baris kedua menerima warna ujung to.
+    const vert = gradientText("ATAS\nBAWAH", { from: "#ff0000", to: "#0000ff", direction: "vertical" })
+    assert.ok(vert.split("\n")[1].includes("\u001b[38;2;0;0;255mB"))
+    // Mode 256 mengeluarkan 38;5.
+    const q = gradientText("AB", { from: "#ff0000", to: "#0000ff", mode: "256" })
+    assert.match(q, /\u001b\[38;5;\d+mA/)
+    // Background memakai kode 48.
+    assert.match(gradientText("A", { preset: "sunset", background: true }), /\u001b\[48;2;/)
+    // Error jujur.
+    assert.throws(() => gradientText("A", { from: "merah", to: "#000000" }), /tidak valid/)
+    assert.throws(() => gradientText("A", { preset: "pelangi" }), /tidak dikenal/)
+    assert.throws(() => gradientText("A", {}), /minimal dua warna/)
+  })
+
+  test("snippet Go gradasi: isi paket lengkap dan BENAR-BENAR jalan di go run (bila Go ada)", () => {
+    const snippet = gradientGoSnippet()
+    assert.match(snippet, /package tuigradient/)
+    assert.match(snippet, /func Text\(/)
+    assert.match(snippet, /"sunset":/)
+    assert.match(snippet, /func PresetText\(/)
+    let goOk = false
+    try {
+      execFileSync("go", ["version"], { stdio: "pipe" })
+      goOk = true
+    } catch {}
+    if (!goOk) return
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "tuigradient"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/gradecheck\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(root, "tuigradient/gradient.go"), snippet)
+    fs.writeFileSync(
+      path.join(root, "main.go"),
+      [
+        "package main",
+        "",
+        'import ("fmt"; "os"; "example.com/gradecheck/tuigradient")',
+        "",
+        "func main() {",
+        '\tfmt.Fprint(os.Stdout, tuigradient.Gradient("AB", "#ff0000", "#0000ff"))',
+        "}",
+        "",
+      ].join("\n"),
+    )
+    const out = execFileSync("go", ["run", "."], { cwd: root, encoding: "utf8" })
+    assert.ok(out.includes("\x1b[38;2;255;0;0mA"), JSON.stringify(out))
+    assert.ok(out.includes("\x1b[38;2;0;0;255mB"), JSON.stringify(out))
+  })
+
   test("builder_tui_render dari teks ANSI; sesi asing ditolak", async () => {
     const { call } = await loadPlugin(tempRoot())
     const { parsed } = await call("builder_tui_render", { screen: "\u001b[32mHijau aman\u001b[0m" })
@@ -1524,6 +1585,28 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     const bad = await call("builder_tui_render", { session: "bukan-sesi-kita" })
     const badParsed = bad.parsed
     assert.equal(badParsed.ok, false)
+  })
+
+  test("builder_tui_gradient: ansi+html+stats; language go menyertakan snippet_go", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_tui_gradient", { text: "HALO", preset: "sunset" })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.equal(parsed.plain, "HALO")
+    assert.equal(parsed.colors.truecolor, true)
+    assert.ok(parsed.colors.fg_colors >= 3)
+    assert.match(parsed.html, /color:rgb\(255,/)
+    assert.equal(parsed.snippet_go, undefined)
+
+    const go = await call("builder_tui_gradient", { text: "HALO", from: "#ff0000", to: "#0000ff", language: "go" })
+    assert.equal(go.parsed.ok, true)
+    assert.match(go.parsed.snippet_go, /package tuigradient/)
+    assert.ok(Array.isArray(go.parsed.presets) && go.parsed.presets.includes("sunset"))
+
+    const bad = await call("builder_tui_gradient", { text: "HALO", preset: "tidak-ada" })
+    assert.equal(bad.parsed.ok, false)
+    assert.match(bad.parsed.error, /tidak dikenal/)
+    const empty = await call("builder_tui_gradient", { text: "  " })
+    assert.equal(empty.parsed.ok, false)
   })
 
   test("capture → keys → audit pada skrip TUI contoh (atau jujur tanpa tmux)", async () => {

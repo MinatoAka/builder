@@ -45,7 +45,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 24 tool, hook shell + auto-hide per grup
+│   ├── index.ts               Registrasi plugin, 25 tool, hook shell + auto-hide per grup
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -63,9 +63,9 @@ builder/
 │   ├── deps.ts                Audit dependensi npm/pnpm & Go
 │   ├── process.ts             Helper kill process-group bersama
 │   ├── http.ts                Fetch dengan timeout bersama
-│   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML
+│   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       74 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render)
+├── test/builder.test.ts       77 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient+snippet Go)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

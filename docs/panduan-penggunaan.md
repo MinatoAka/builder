@@ -650,6 +650,36 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   "cakepnya": render → tulis html via `builder_write_file` →
   `builder_preview` + `builder_screenshot` untuk melihat hasil TUI
   secara visual, sama seperti workflow screenshot web.
+- **`builder_tui_gradient`** `{text, from?, to?, stops?, preset?, direction?, mode?, background?, language?}` →
+  `{ok, ansi, plain, html, colors, snippet_go?, presets?}` — membuat
+  teks bergradasi warna per karakter: warna diinterpolasi antar-stop
+  (preset `sunset`/`ocean`/`aurora`/`forest`/`ember`/`mono`, array
+  `stops` hex, atau pasangan `from`+`to`), arah `horizontal`
+  (default, per baris) / `vertical` / `diagonal`, mode `truecolor`
+  (default) atau `256`, foreground (default) atau `background`.
+  Balasannya berisi string ANSI siap pakai, preview HTML-nya
+  (halaman yang sama dengan `tui_render`, untuk screenshot), dan
+  statistik warnanya. Untuk aplikasi TUI **Go**, kirim
+  `language: "go"`: balasannya ikut menyertakan `snippet_go` —
+  package Go mandiri `tuigradient` (hanya stdlib, preset dan
+  kuantisasi 256 ikut di dalamnya) yang menerapkan gradasi yang
+  sama persis di dalam program Go:
+
+  ```go
+  // tempel snippet_go sebagai internal/tuigradient/gradient.go
+  import "example.com/proyekmu/internal/tuigradient"
+
+  judul := tuigradient.PresetText("ChronosPrem", "sunset")
+  sub   := tuigradient.Gradient("sinyal berputar", "#ff0000", "#0000ff")
+  blok  := tuigradient.Text(teks, tuigradient.Options{
+      Stops: []string{"#f59e0b", "#ef4444", "#7c2d12"},
+      Direction: tuigradient.Vertical, Mode256: true,
+  })
+  ```
+
+  Catatan snippet Go: interpolasi bekerja per **rune** (bukan
+  grapheme cluster), dan parser warnanya hanya format hex
+  `#rrggbb`/`#rgb`.
 
 Prasyarat: binary `tmux` di PATH (`apt install tmux`; di Termux
 `pkg install tmux`). Hanya sesi yang dibuat tool ini yang bisa
