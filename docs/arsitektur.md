@@ -14,6 +14,7 @@ src/
   preview.ts     Probe HTTP, deteksi port/script, spawn dev server
   screenshot.ts  Pencarian biner browser + Chrome headless --screenshot
   files.ts       Penelusuran struktur proyek untuk builder_list_files
+  build.ts       Eksekusi build + deteksi direktori web & file APK
 test/
   builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
 ```
@@ -138,6 +139,32 @@ langsung memanggil `store.add`, dan hook `execute.after` pada tool
   dotfile, tanpa mengikuti symlink, kedalaman ≤6, entri ≤500. Path
   selalu relatif terhadap root proyek; direktori target sendiri
   divalidasi leksikal + realpath seperti path-guard write.
+
+### builder_build_web / builder_build_apk
+
+Keduanya memakai `runCommand` di `src/build.ts`: spawn detached sebagai
+pemimpin process-group sendiri (timeout/abort membunuh satu grup — package
+manager, flutter tool, atau wrapper Gradle sekaligus), output digabung
+ke ring buffer 32000 char terakhir untuk `parseErrors`, tanpa pernah
+meneruskan log mentah ke model.
+
+- `builder_build_web`: script dari `findScriptCommand(root, ["build"])`
+  (reuse deteksi lockfile milik preview). Sukses ditentukan exit code 0;
+  direktori output dari `detectWebOutDir` (outDir vite.config → deps
+  framework → kandidat di disk → `dist`), diverifikasi ada di disk
+  dengan fallback kandidat setelah build.
+- `builder_build_apk`: `detectApkCommand` memilih Flutter bila ada
+  `pubspec.yaml`, else Gradle (`android/gradlew` dulu, lalu root;
+  `assembleDebug`/`assembleRelease`, cwd disesuaikan). Setelah exit 0,
+  `findApk` mencari `*.apk` di bawah `build/` (prioritas nama
+  mengandung tipe, lalu mtime terbaru) — sehingga path balasan benar
+  untuk layout Flutter (`build/app/outputs/flutter-apk/…`) maupun
+  Gradle (`app/build/outputs/apk/…`) tanpa hard-code per framework.
+- Kegagalan di kedua tool: `parseErrors(output)` disimpan ke
+  `ErrorStore` (muncul di `builder_get_errors`) dan dikembalikan sebagai
+  field `errors` maksimal 20 item. Parser kini juga mengenali pola
+  Kotlin `e: file://…`, analyzer Dart `error • pesan • file:line`, dan
+  baris generik Gradle (`FAILURE:`, `What went wrong`, `Execution failed`).
 
 ## Parser error (errors.ts)
 

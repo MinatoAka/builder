@@ -135,6 +135,54 @@ sebelum eksekusi — sesuai desain, model mengirim huruf kecil;
 (`.cache/`, `.bun/`) sehingga penuh noise — sekarang direktori dotfile
 dikecualikan dari penelusuran (file dotfile tetap ditampilkan).
 
+## Level 3: build_web / build_apk
+
+Ditambahkan setelah level 2. Test baru: 8 test dalam suite
+`level 3: build_web / build_apk` — total menjadi **33 test, 9 suites,
+semua lulus**, dan `tsc --noEmit` bersih.
+
+Yang dicakup test baru:
+
+- `detectWebOutDir`: `outDir` `vite.config` menang atas konvensi deps;
+  `react-scripts` → `build`, `vite` → `dist`.
+- `detectApkCommand` + `findApk`: deteksi Flutter (`flutter build apk
+  --release`) dan Gradle (`android/gradlew assembleDebug`, cwd `android`);
+  pemilihan APK debug/release dari folder `build/app/outputs/flutter-apk/`
+  berdasarkan nama lalu mtime.
+- `parseErrors` pola baru: Kotlin `e: file://…:line:col`, analyzer Dart
+  `error • … • lib/main.dart:line`, generik Gradle
+  (`* What went wrong:`, `Execution failed for task …`).
+- `builder_build_web` sukses sungguhan: script `node build.mjs` fixture
+  dijalankan lewat npm, `dist/index.html` tercipta, balasan persis
+  `{ok:true, dir:"dist/"}`.
+- `builder_build_web` gagal: exit 2 dengan log panjang → balasan hanya
+  `errors` terfilter berisi file:line yang benar (string log panjang
+  tidak ikut terbawa), dan error yang sama muncul di `builder_get_errors`.
+- `builder_build_web` tanpa script `build`: `ok:false` dengan penjelasan.
+- `builder_build_apk` dengan `flutter` palsu (script shell di PATH
+  fixture): debug dan release sama-sama `ok:true` dengan path APK yang
+  benar — membuktikan deteksi perintah, cwd, dan pencarian artefak.
+- `builder_build_apk` di proyek tanpa pubspec/gradlew: `ok:false`
+  menjelaskan deteksi yang gagal; `type` di luar enum ditolak.
+
+Bug yang ketahuan saat pengembangan level ini: pola parser baru memakai
+variabel `m` sebelum deklarasi `let m` (TDZ) — ketahuan typecheck,
+test parser, dan test hook shell sekaligus; diperbaiki dengan satu
+deklarasi di pola pertama.
+
+Smoke test runtime (Code Mode sesi ini, katalog berubah menjadi
+9 tool builder; root sesi bukan proyek web/Android):
+
+```json
+{ "web": { "ok": false, "dir": "", "error": "tidak ada script build di package.json untuk dijalankan" } }
+{ "apk": { "ok": false, "apk": "", "error": "tidak ditemukan pubspec.yaml (Flutter) maupun gradlew (Android/Gradle) di proyek" } }
+```
+
+Jalur sukses build web teruji end-to-end lewat fixture test di atas;
+jalur sukses APK dengan Flutter/Gradle sungguhan belum teruji karena
+tidak ada Flutter SDK maupun proyek Android di mesin pengembangan —
+yang teruji adalah seluruh rantai plugin-nya lewat `flutter` palsu.
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

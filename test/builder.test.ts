@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
 import { listProjectFiles } from "../src/files.ts"
+import { detectApkCommand, detectWebOutDir, findApk } from "../src/build.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
@@ -146,11 +147,13 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tujuh tool terdaftar dengan nama builder_*", async () => {
+  test("sembilan tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "builder_build_apk",
+        "builder_build_web",
         "builder_get_errors",
         "builder_list_files",
         "builder_preview",
@@ -386,6 +389,135 @@ describe("level 2: set_route / set_theme / list_files", () => {
       assert.equal(r.files.length, 500)
       assert.equal(r.truncated, true)
     }
+  })
+})
+
+describe("level 3: build_web / build_apk", () => {
+  test("detectWebOutDir: outDir vite.config menang, lalu konvensi deps", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { vite: "^5" } }))
+    assert.equal(detectWebOutDir(root), "dist")
+    fs.writeFileSync(path.join(root, "vite.config.ts"), "export default { build: { outDir: 'public-web' } }\n")
+    assert.equal(detectWebOutDir(root), "public-web")
+
+    const root2 = tempRoot()
+    fs.writeFileSync(path.join(root2, "package.json"), JSON.stringify({ dependencies: { "react-scripts": "5" } }))
+    assert.equal(detectWebOutDir(root2), "build")
+  })
+
+  test("detectApkCommand + findApk: flutter dan gradle, debug vs release", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "pubspec.yaml"), "name: fixture\n")
+    const flutter = detectApkCommand(root, "release")
+    assert.equal(flutter?.program, "flutter")
+    assert.deepEqual(flutter?.args, ["build", "apk", "--release"])
+    assert.equal(flutter?.via, "flutter")
+
+    const apkDir = path.join(root, "build/app/outputs/flutter-apk")
+    fs.mkdirSync(apkDir, { recursive: true })
+    const debugApk = path.join(apkDir, "app-debug.apk")
+    const releaseApk = path.join(apkDir, "app-release.apk")
+    fs.writeFileSync(debugApk, "x")
+    fs.writeFileSync(releaseApk, "x")
+    const old = new Date(Date.now() - 60000)
+    fs.utimesSync(debugApk, old, old)
+    assert.equal(findApk(root, "debug"), "build/app/outputs/flutter-apk/app-debug.apk")
+    assert.equal(findApk(root, "release"), "build/app/outputs/flutter-apk/app-release.apk")
+
+    const root2 = tempRoot()
+    fs.mkdirSync(path.join(root2, "android"), { recursive: true })
+    const gradlew = path.join(root2, "android/gradlew")
+    fs.writeFileSync(gradlew, "#!/bin/sh\n")
+    fs.chmodSync(gradlew, 0o755)
+    const gradle = detectApkCommand(root2, "debug")
+    assert.equal(gradle?.via, "gradle")
+    assert.equal(gradle?.cwdRel, "android")
+    assert.deepEqual(gradle?.args, ["assembleDebug"])
+  })
+
+  test("parseErrors mengenali pola Kotlin dan Gradle", () => {
+    const errs = parseErrors(
+      [
+        "e: file:///home/x/app/src/Main.kt:12:34: Unresolved reference: foo",
+        "* What went wrong:",
+        "Execution failed for task ':app:compileDebugKotlin'.",
+        "error • The argument type 'String' can't be assigned • lib/main.dart:9:3",
+      ].join("\n"),
+      "/home/x/app",
+    )
+    assert.ok(errs.some((e) => e.line === 12 && /Unresolved reference/.test(e.message)), JSON.stringify(errs))
+    assert.ok(errs.some((e) => e.file === "lib/main.dart" && e.line === 9))
+    assert.ok(errs.some((e) => /What went wrong|Execution failed/.test(e.message)))
+  })
+
+  test("builder_build_web sukses: menjalankan script build dan membalas dir", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "build.mjs"),
+      "import fs from 'node:fs'\nfs.mkdirSync('dist', { recursive: true })\nfs.writeFileSync('dist/index.html', 'ok')\n",
+    )
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", scripts: { build: "node build.mjs" } }))
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_build_web", {})
+    assert.deepEqual(parsed, { ok: true, dir: "dist/" })
+    assert.equal(fs.readFileSync(path.join(root, "dist/index.html"), "utf8"), "ok")
+  })
+
+  test("builder_build_web gagal: errors terfilter, tanpa log mentah, masuk get_errors", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "build.mjs"),
+      "console.log('src/main.ts:3:7: error: rusak parah')\nconsole.log('log panjang '.repeat(500))\nprocess.exit(2)\n",
+    )
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", scripts: { build: "node build.mjs" } }))
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_build_web", {})
+    assert.equal(parsed.ok, false)
+    assert.equal(parsed.dir, "")
+    assert.ok(parsed.errors.some((e: any) => e.file === "src/main.ts" && e.line === 3))
+    assert.ok(!JSON.stringify(parsed).includes("log panjang"))
+    const { parsed: errOut } = await call("builder_get_errors", {})
+    assert.ok(errOut.errors.some((e: any) => e.file === "src/main.ts"))
+  })
+
+  test("builder_build_web tanpa script build: gagal jujur", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_build_web", {})
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.error, /script build/)
+  })
+
+  test("builder_build_apk dengan flutter palsu di PATH: sukses dan path APK ditemukan", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "pubspec.yaml"), "name: fixture\n")
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "flutter"),
+      "#!/bin/sh\nname=app-debug.apk\ncase \"$*\" in *--release*) name=app-release.apk;; esac\nmkdir -p build/app/outputs/flutter-apk\nprintf x > \"build/app/outputs/flutter-apk/$name\"\n",
+    )
+    fs.chmodSync(path.join(binDir, "flutter"), 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const { call } = await loadPlugin(root)
+      const dbg = (await call("builder_build_apk", {})).parsed
+      assert.deepEqual(dbg, { ok: true, apk: "build/app/outputs/flutter-apk/app-debug.apk" })
+      const rel = (await call("builder_build_apk", { type: "release" })).parsed
+      assert.deepEqual(rel, { ok: true, apk: "build/app/outputs/flutter-apk/app-release.apk" })
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("builder_build_apk tanpa proyek Flutter/Gradle: gagal jujur dengan penjelasan deteksi", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_build_apk", {})
+    assert.equal(parsed.ok, false)
+    assert.equal(parsed.apk, "")
+    assert.match(parsed.error, /pubspec\.yaml/)
+    const bad = (await call("builder_build_apk", { type: "sepia" })).parsed
+    assert.equal(bad.ok, false)
   })
 })
 

@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url"
 import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.ts"
 import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
-import { ensurePreview, probe, stopPreview, type PreviewState } from "./preview.ts"
+import { ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
+import { detectApkCommand, detectWebOutDir, findApk, runCommand, type ApkType } from "./build.ts"
 import { takeScreenshot } from "./screenshot.ts"
 import { listProjectFiles } from "./files.ts"
 
@@ -22,6 +23,7 @@ export interface BuilderOptions {
   screenshotWidth: number
   screenshotHeight: number
   screenshotTimeoutMs: number
+  buildTimeoutMs: number
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): BuilderOptions {
@@ -37,6 +39,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     screenshotWidth: num(o.screenshotWidth, 1280),
     screenshotHeight: num(o.screenshotHeight, 800),
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
+    buildTimeoutMs: num(o.buildTimeoutMs, 600000),
   }
 }
 
@@ -294,7 +297,102 @@ function buildTools(state: State) {
     return jsonResult(output)
   }
 
-  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles }
+  const buildWeb = async (input: any, ctx: any) => {
+    void input
+    const cmd = findScriptCommand(root, ["build"])
+    if (!cmd) {
+      return jsonResult({
+        ok: false,
+        dir: "",
+        error: "tidak ada script build di package.json untuk dijalankan",
+      })
+    }
+    const run = await runCommand({
+      root,
+      program: cmd.program,
+      args: cmd.args,
+      timeoutMs: options.buildTimeoutMs,
+      signal: ctx?.signal,
+    })
+    if (run.spawnError) {
+      return jsonResult({ ok: false, dir: "", error: `gagal menjalankan ${cmd.program}: ${run.spawnError}` })
+    }
+    if (run.code !== 0) {
+      const errors = parseErrors(run.output, root, 20)
+      if (errors.length) store.add(errors)
+      return jsonResult({
+        ok: false,
+        dir: "",
+        errors,
+        error: run.timedOut
+          ? `build timeout setelah ${options.buildTimeoutMs}ms`
+          : `build gagal (exit ${run.code})`,
+      })
+    }
+    let dir = detectWebOutDir(root)
+    if (!fs.existsSync(path.join(root, dir))) {
+      for (const cand of ["dist", "build", "out", ".output/public", ".output"]) {
+        if (fs.existsSync(path.join(root, cand))) {
+          dir = cand
+          break
+        }
+      }
+    }
+    return jsonResult({ ok: true, dir: dir.endsWith("/") ? dir : `${dir}/` }, { script: cmd.script })
+  }
+
+  const buildApk = async (input: any, ctx: any) => {
+    const rawType = input?.type === undefined ? "debug" : typeof input.type === "string" ? input.type.trim().toLowerCase() : ""
+    if (rawType !== "debug" && rawType !== "release") {
+      return jsonResult({ ok: false, apk: "", error: 'type harus "debug" atau "release"' })
+    }
+    const type = rawType as ApkType
+    const cmd = detectApkCommand(root, type)
+    if (!cmd) {
+      return jsonResult({
+        ok: false,
+        apk: "",
+        error: "tidak ditemukan pubspec.yaml (Flutter) maupun gradlew (Android/Gradle) di proyek",
+      })
+    }
+    const run = await runCommand({
+      root: path.join(root, cmd.cwdRel),
+      program: cmd.program,
+      args: cmd.args,
+      timeoutMs: options.buildTimeoutMs,
+      signal: ctx?.signal,
+    })
+    if (run.spawnError) {
+      return jsonResult({
+        ok: false,
+        apk: "",
+        error: `gagal menjalankan ${cmd.program}: ${run.spawnError} (sudah terinstall dan ada di PATH?)`,
+      })
+    }
+    if (run.code !== 0) {
+      const errors = parseErrors(run.output, root, 20)
+      if (errors.length) store.add(errors)
+      return jsonResult({
+        ok: false,
+        apk: "",
+        errors,
+        error: run.timedOut
+          ? `build APK timeout setelah ${options.buildTimeoutMs}ms`
+          : `build APK gagal (exit ${run.code})`,
+      })
+    }
+    const apk = findApk(root, type)
+    if (!apk) {
+      return jsonResult({
+        ok: false,
+        apk: "",
+        error: "build selesai tanpa error, tapi tidak ada file .apk yang ditemukan di folder build/",
+      })
+    }
+    return jsonResult({ ok: true, apk }, { via: cmd.via, type })
+  }
+
+  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk }
 }
 
 export default Plugin.define({
@@ -319,7 +417,7 @@ export default Plugin.define({
       editor.namespace({
         name: "builder",
         description:
-          "Builder tools for UI files: validated write, preview check/start, route/theme state, screenshot, filtered errors, file listing",
+          "Builder tools for UI files: validated write, preview check/start, route/theme state, screenshot, filtered errors, file listing, web/APK builds",
       })
       editor.add({
         name: "write_file",
@@ -490,6 +588,54 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.listFiles,
+      })
+      editor.add({
+        name: "build_web",
+        description:
+          "Run the production web build (build script from package.json) and report the output directory. Build logs are filtered into errors, never returned raw.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            dir: { type: "string" },
+            errors: { type: "array", items: errorItemSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "dir"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.buildWeb,
+      })
+      editor.add({
+        name: "build_apk",
+        description:
+          "Build a debug/release APK (Flutter or Gradle, auto-detected) and report the APK path. Huge Gradle logs are filtered into a short errors list.",
+        input: {
+          type: "object",
+          properties: {
+            type: {
+              type: "string",
+              enum: ["debug", "release"],
+              description: '"debug" (default) or "release"',
+            },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            apk: { type: "string" },
+            errors: { type: "array", items: errorItemSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "apk"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.buildApk,
       })
     })
 

@@ -25,6 +25,8 @@ beserta contoh input/output nyata.
 | `builder_set_route` | Menyimpan route untuk screenshot berikutnya | `{route}` | `{ok, route}` |
 | `builder_set_theme` | Menyimpan tema light/dark untuk screenshot | `{theme}` | `{ok, theme}` |
 | `builder_list_files` | Melihat struktur file proyek | `{dir?}` | `{ok, files:[...]}` |
+| `builder_build_web` | Build production web | `{}` | `{ok, dir}` |
+| `builder_build_apk` | Build APK debug/release (Flutter/Gradle) | `{type?}` | `{ok, apk}` |
 
 Level 2 (tiga tool terakhir) membuat iterasi UI bebas tebak: route dan tema
 disimpan sebagai state sesi dan dipakai `builder_screenshot` berikutnya.
@@ -326,6 +328,72 @@ Input: `{}` atau `{ "dir": "src" }` → Output:
 
 ---
 
+## `builder_build_web` — build production, bukan cuma dev
+
+Input: `{}` → Output sukses: `{ "ok": true, "dir": "dist/" }`
+
+Menjalankan script `build` dari `package.json` (package manager dideteksi
+dari lockfile, sama seperti preview) secara foreground sampai selesai,
+dengan timeout opsi `buildTimeoutMs` (default 600000 ms).
+
+Direktori output ditentukan berurutan: `outDir` eksplisit di
+`vite.config.*` → konvensi framework dari dependensi (`vite`/`@angular` →
+`dist`, `react-scripts` → `build`, `nuxt` → `.output/public`, Next.js
+export → `out`, Next biasa → `.next`) → kandidat yang ada di disk
+(`dist`, `build`, `out`, `.output`) → default `dist`. Selalu relatif
+terhadap root proyek dan diakhiri `/`.
+
+Bila build gagal, log mentahnya **tidak** dikembalikan. Balasannya:
+
+```json
+{
+  "ok": false,
+  "dir": "",
+  "errors": [{ "file": "src/main.ts", "line": 3, "message": "error: ..." }],
+  "error": "build gagal (exit 2)"
+}
+```
+
+Daftar error itu juga masuk ke `builder_get_errors`. Tanpa script `build`
+di `package.json`, balasannya `ok:false` dengan penjelasan — tidak
+mengarang perintah.
+
+## `builder_build_apk` — APK debug/release tanpa log Gradle mentah
+
+Input: `{}` (default debug) atau `{ "type": "release" }` →
+Output sukses: `{ "ok": true, "apk": "build/app/outputs/flutter-apk/app-debug.apk" }`
+
+Deteksi proyek:
+
+- **Flutter** — ada `pubspec.yaml`: menjalankan
+  `flutter build apk --debug|--release`.
+- **Gradle** — ada `android/gradlew` (didahulukan) atau `gradlew` di root:
+  menjalankan `assembleDebug`/`assembleRelease` dari direktori yang benar
+  (`./gradlew` bila executable, selain itu lewat `sh`).
+
+Setelah proses selesai tanpa error, file `.apk` dicari di bawah folder
+`build/` proyek: nama yang mengandung kata `debug`/`release` diprioritaskan,
+lalu yang paling baru. Path-nya relatif terhadap root proyek.
+
+Kegagalan mengikuti pola yang sama: `{ok:false, apk:"", errors:[...], error}`.
+Log Gradle/Flutter yang panjang hanya diparse menjadi daftar error pendek
+(pola Kotlin `e: file://…:line:col`, analyzer Dart `error • … • file:line`,
+generik `FAILURE:`/`What went wrong`/`Execution failed…`) — dan daftar itu
+juga masuk ke `builder_get_errors`. Kasus khusus yang dibalas jujur:
+
+- Tidak ada `pubspec.yaml` maupun `gradlew` → error deteksi.
+- Biner tidak ditemukan (`flutter` tidak di PATH) → error spawn + petunjuk.
+- Build sukses tapi tidak ada `.apk` di `build/` → `ok:false` dengan penjelasan itu.
+- Timeout (`buildTimeoutMs` habis) atau sesi di-stop → seluruh process-group
+  build dimatikan; balasannya `ok:false`.
+
+> Batasan: proyek Android dengan *product flavors* memakai task seperti
+> `assembleFreeDebug` yang tidak dicakup deteksi ini — untuk proyek
+> seperti itu build APK tetap lewat shell manual (errornya tetap akan
+> tercatat di `builder_get_errors` lewat hook shell).
+
+---
+
 ## Workflow yang disarankan
 
 Loop kerja UI/painter yang hemat token:
@@ -336,7 +404,8 @@ Loop kerja UI/painter yang hemat token:
 4. `builder_set_route` — arahkan ke halaman yang mau dicek, mis. `/camp/1`; bila perlu bandingkan tema, `builder_set_theme` dengan `dark` lalu `light`.
 5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya.
 6. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
-7. Kembali ke langkah 2.
+7. Bila hasil screenshot sudah benar: `builder_build_web` untuk membuktikan build production lolos (web), dan/atau `builder_build_apk` untuk APK-nya. Error build apa pun muncul terfilter di hasil tool ini dan di `builder_get_errors`.
+8. Kembali ke langkah 2.
 
 Tidak perlu menebak port, perintah `vite`, nama file, URL halaman, tema,
 atau isi layar dari kode.

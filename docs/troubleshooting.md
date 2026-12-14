@@ -68,6 +68,26 @@ persis `light`/`dark` huruf kecil.
   (`.cache`, `.bun`, …) memang sengaja tidak ditelusuri; file dotfile
   (`.gitignore`) tetap tampil. Symlink tidak diikuti.
 
+## Build web/APK gagal atau tidak terdeteksi
+
+- **"tidak ada script build"** — `package.json` tidak punya script
+  `build`. Tool tidak mengarang perintah build lain.
+- **`flutter` tidak ditemukan** — error spawn menyertakan nama binernya.
+  Install Flutter SDK dan pastikan `flutter` ada di PATH, atau build APK
+  lewat shell manual (errornya tetap tercatat di `builder_get_errors`).
+- **Build sukses tapi "tidak ada file .apk di build/"** — proyek memakai
+  output dir/flavor task di luar deteksi (`assemble<Flavor>Debug`), atau
+  APK-nya ditulis tool eksternal. Path hasil pencarian plugin hanya
+  menelusuri `<root>/build/**` sampai kedalaman 8.
+- **Timeout build** — naikkan opsi `buildTimeoutMs`. Build APK pertama
+  (download dependensi Gradle) memang bisa jauh lebih lama dari 10 menit
+  di jaringan lambat; timeout membunuh seluruh process-group build.
+- **Log build sangat panjang** — memang tidak dikembalikan. Yang dibalas
+  tool hanya daftar `errors` terfilter (maks. 20); pola error yang tidak
+  dikenali parser bisa lolos dari daftar itu, jadi untuk diagnosis
+  mendalam jalankan build yang sama lewat shell dan baca log-nya di luar
+  konteks model.
+
 ## builder_preview: "tidak ada script dev/start/preview"
 
 `package.json` proyek tidak punya ketiga script itu, atau `package.json`

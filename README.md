@@ -24,6 +24,8 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_set_route` | Simpan route yang akan dibuka screenshot berikutnya (mis. `/camp/1`) — AI tidak nebak URL. |
 | `builder_set_theme` | Simpan tema `light`/`dark` untuk screenshot (emulasi `prefers-color-scheme` Chrome) — tes dua tema tanpa edit file tema. |
 | `builder_list_files` | Lihat struktur proyek (path relatif, direktori berat dikecualikan) — AI tidak nebak nama file. |
+| `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
+| `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
 
 ## Struktur
 
@@ -32,14 +34,15 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 7 tool, hook shell
+│   ├── index.ts               Registrasi plugin, 9 tool, hook shell
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
 │   ├── preview.ts             Probe HTTP, deteksi port/script, auto-start dev server
 │   ├── screenshot.ts          Cari browser + Chrome headless --screenshot
-│   └── files.ts               Penelusuran struktur proyek untuk list_files
-├── test/builder.test.ts       25 test (pure logic + wiring + auto-start asli)
+│   ├── files.ts               Penelusuran struktur proyek untuk list_files
+│   └── build.ts               Eksekusi build web/APK + deteksi artefak
+├── test/builder.test.ts       33 test (pure logic + wiring + auto-start/build asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

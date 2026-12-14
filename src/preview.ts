@@ -69,8 +69,13 @@ export function findConfigPort(root: string): number | undefined {
 
 export type DevCommand = { script: string; program: string; args: string[] }
 
-/** Deteksi package manager (lockfile) + script dev dari package.json. */
-export function findDevCommand(root: string): DevCommand | undefined {
+export type ScriptCommand = DevCommand
+
+/**
+ * Deteksi package manager (lockfile) + script pertama yang ada dari
+ * daftar kandidat di package.json (dipakai preview dan build_web).
+ */
+export function findScriptCommand(root: string, candidates: string[]): DevCommand | undefined {
   let pkg: any
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
@@ -78,7 +83,7 @@ export function findDevCommand(root: string): DevCommand | undefined {
     return undefined
   }
   const scripts = pkg?.scripts ?? {}
-  const script = ["dev", "start", "preview"].find((s) => typeof scripts[s] === "string" && scripts[s].trim())
+  const script = candidates.find((s) => typeof scripts[s] === "string" && scripts[s].trim())
   if (!script) return undefined
 
   const has = (n: string) => fs.existsSync(path.join(root, n))
@@ -89,7 +94,12 @@ export function findDevCommand(root: string): DevCommand | undefined {
       : has("bun.lock") || has("bun.lockb")
         ? "bun"
         : "npm"
-  return { script, program, args: program === "bun" ? ["run", script] : ["run", script] }
+  return { script, program, args: ["run", script] }
+}
+
+/** Script dev/preview untuk builder_preview. */
+export function findDevCommand(root: string): DevCommand | undefined {
+  return findScriptCommand(root, ["dev", "start", "preview"])
 }
 
 function discoveredPort(output: string): number | undefined {

@@ -31,7 +31,7 @@ function looksLikePath(s: string): boolean {
 }
 
 const GENERIC_ERROR =
-  /(SyntaxError|TypeError|ReferenceError|RangeError|EvalError|URIError|Error:|error TS\d+|\bERROR\b|BUILD FAILED|failed to|panicked|exception|✗|FAIL\b|Internal server error)/i
+  /(SyntaxError|TypeError|ReferenceError|RangeError|EvalError|URIError|Error:|error TS\d+|\bERROR\b|BUILD FAILED|FAILURE:|What went wrong|Execution failed|failed to|panicked|exception|✗|FAIL\b|Internal server error)/i
 
 /** Ubah teks log menjadi error terstruktur. Maks `limit` item, ter-dedupe. */
 export function parseErrors(text: string, root?: string, limit = 50): BuilderError[] {
@@ -50,8 +50,22 @@ export function parseErrors(text: string, root?: string, limit = 50): BuilderErr
     const line = rawLine.trim()
     if (!line) continue
 
+    // Pola Kotlin (Gradle): e: file:///abs/path/Main.kt:12:34: pesan
+    let m = line.match(/^e:\s+(?:file:\/\/)?(.+?):(\d+):(\d+):\s*(.*)$/)
+    if (m && looksLikePath(m[1]) && Number(m[2]) > 0) {
+      push(m[1], Number(m[2]), m[4] || "compile error")
+      continue
+    }
+
+    // Pola analyzer Flutter/Dart: error • pesan • lib/main.dart:12:34
+    m = line.match(/^error\s+•\s*(.+?)\s+•\s+(.+?):(\d+)(?::(\d+))?\s*$/)
+    if (m && looksLikePath(m[2]) && Number(m[3]) > 0) {
+      push(m[2], Number(m[3]), m[1])
+      continue
+    }
+
     // Pola tsc: src/a.ts(12,5): error TS2322: pesan
-    let m = line.match(/^(.+?)\((\d+),(\d+)\)\s*:\s*(?:error\s+TS\d+\s*:\s*)?(.*)$/)
+    m = line.match(/^(.+?)\((\d+),(\d+)\)\s*:\s*(?:error\s+TS\d+\s*:\s*)?(.*)$/)
     if (m && looksLikePath(m[1]) && Number(m[2]) > 0) {
       push(m[1], Number(m[2]), m[4] || "syntax error")
       continue

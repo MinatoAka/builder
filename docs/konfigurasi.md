@@ -69,6 +69,7 @@ Semua opsi opsional. Nilai dengan tipe salah diabaikan dan memakai default.
 | `screenshotWidth` | number | `1280` | Lebar window virtual screenshot |
 | `screenshotHeight` | number | `800` | Tinggi window virtual screenshot |
 | `screenshotTimeoutMs` | number | `30000` | Batas waktu satu pengambilan screenshot |
+| `buildTimeoutMs` | number | `600000` | Batas waktu `builder_build_web` dan `builder_build_apk` (build APK bisa lama) |
 
 Contoh lengkap:
 
