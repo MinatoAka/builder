@@ -1669,6 +1669,41 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("tui_keys key berulang tiba sebagai event terpisah, bukan satu rangkaian", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "rawread.py")
+    fs.writeFileSync(
+      script,
+      [
+        "import os, sys, termios, tty, time",
+        "tty.setraw(sys.stdin.fileno())",
+        'print("READY", flush=True)',
+        "chunks = []",
+        "while len(chunks) < 3:",
+        "    chunk = os.read(0, 1024)",
+        "    if not chunk:",
+        "        break",
+        "    chunks.append(chunk.decode())",
+        'print("CHUNKS:" + ",".join(chunks), flush=True)',
+        "time.sleep(30)",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["python3", script], cols: 40, rows: 10, waitMs: 4000 })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      const { parsed: after } = await call("builder_tui_keys", { session: cap.session, keys: ["j", "j", "j"], waitMs: 3000, stop: true })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.match(after.screen, /CHUNKS:j,j,j/)
+    } finally {
+      cleanup()
+    }
+  })
+
   test("tui_capture menolak sesi asing dan command tak valid", async () => {
     const { call } = await loadPlugin(tempRoot())
     const { parsed: unknown } = await call("builder_tui_keys", { session: "bukan-sesi-kita", keys: ["q"] })

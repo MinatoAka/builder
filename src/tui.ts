@@ -760,8 +760,18 @@ export async function waitForScreen(
 }
 
 export async function sendTuiKeys(session: string, keys: string[], root: string, signal?: AbortSignal): Promise<boolean> {
-  const r = await tmux(["send-keys", "-t", session, "--", ...keys], root, signal)
-  return r.code === 0 && !r.spawnError
+  // Kirim SATU key per panggilan tmux, dengan jeda kecil antar-key.
+  // Satu panggilan dengan beberapa key membuat tmux menulis semuanya
+  // sekaligus ("jjj"), dan framework TUI seperti Bubble Tea membaca
+  // itu sebagai satu event KeyMsg "jjj" — tidak cocok dengan case
+  // key tunggal "j", jadi aksi tidak jalan. Event terpisah meniru
+  // ketukan manusia di terminal asli.
+  for (let i = 0; i < keys.length; i++) {
+    const r = await tmux(["send-keys", "-t", session, "--", keys[i]], root, signal)
+    if (r.code !== 0 || r.spawnError) return false
+    if (i < keys.length - 1) await sleep(50)
+  }
+  return true
 }
 
 export async function killTuiSession(session: string, root: string): Promise<void> {
