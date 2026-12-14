@@ -21,6 +21,9 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_preview` | Cek dev server jalan atau belum (port dari config/5173); bila mati, menjalankan script dev dari `package.json` sampai merespons. |
 | `builder_screenshot` | Ambil PNG preview yang sedang jalan (Chrome/Chromium headless) dan balikkan gambarnya ke model — mata AI, bukan tebakan dari kode. Butuh browser terinstall. |
 | `builder_get_errors` | Error build/syntax sebagai daftar rapi `{file, line, message}` (maks. 20) dari validasi write, log shell, buffer preview, dan probe Vite. |
+| `builder_set_route` | Simpan route yang akan dibuka screenshot berikutnya (mis. `/camp/1`) — AI tidak nebak URL. |
+| `builder_set_theme` | Simpan tema `light`/`dark` untuk screenshot (emulasi `prefers-color-scheme` Chrome) — tes dua tema tanpa edit file tema. |
+| `builder_list_files` | Lihat struktur proyek (path relatif, direktori berat dikecualikan) — AI tidak nebak nama file. |
 
 ## Struktur
 
@@ -29,13 +32,14 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 4 tool, hook shell
+│   ├── index.ts               Registrasi plugin, 7 tool, hook shell
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
 │   ├── preview.ts             Probe HTTP, deteksi port/script, auto-start dev server
-│   └── screenshot.ts          Cari browser + Chrome headless --screenshot
-├── test/builder.test.ts       18 test (pure logic + wiring + auto-start asli)
+│   ├── screenshot.ts          Cari browser + Chrome headless --screenshot
+│   └── files.ts               Penelusuran struktur proyek untuk list_files
+├── test/builder.test.ts       25 test (pure logic + wiring + auto-start asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

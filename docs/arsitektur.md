@@ -13,6 +13,7 @@ src/
   syntax.ts      Cek syntax berlapis (Bun → TypeScript → vm.Script)
   preview.ts     Probe HTTP, deteksi port/script, spawn dev server
   screenshot.ts  Pencarian biner browser + Chrome headless --screenshot
+  files.ts       Penelusuran struktur proyek untuk builder_list_files
 test/
   builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
 ```
@@ -46,6 +47,10 @@ State hidup di memori proses plugin (per lokasi proyek yang dimuat):
   ditulis ulang dibersihkan errornya.
 - `PreviewState` — child process dev server, port/url aktif, ring buffer
   output server (8000 char terakhir), dan script yang dijalankan.
+- Route & tema sesi — `route` dari `builder_set_route` (ternormalisasi,
+  selalu diawali `/`) dan `theme` dari `builder_set_theme`
+  (`light`|`dark`). Keduanya dipakai `builder_screenshot` sebagai default
+  bila input tool kosong; nilai buruk ditolak dan state lama dipertahankan.
 
 Tidak ada state yang ditulis ke disk selain file target write itu sendiri
 dan PNG screenshot di direktori temp.
@@ -116,6 +121,23 @@ Hasil sukses dibalikkan sebagai `content` berisi dua part: teks JSON
 Sumber lain masuk lewat jalur lain: penolakan syntax `builder_write_file`
 langsung memanggil `store.add`, dan hook `execute.after` pada tool
 `shell`/`bash` mem-parse hasil perintah (status completed maupun error).
+
+### builder_set_route / builder_set_theme / builder_list_files
+
+- `builder_set_route` hanya menormalisasi + menyimpan ke state
+  (`normalizeRoute`, diekspor untuk test). Tidak ada navigasi browser
+  persisten — screenshot selalu spawn browser baru, jadi state route
+  adalah satu-satunya "ingatan" halaman antar-panggilan. Prioritas target
+  screenshot: input `url` → input `route` → state route → origin preview.
+- `builder_set_theme` menyimpan `light`/`dark`; `buildScreenshotArgs`
+  meneruskannya sebagai `--force-prefers-color-scheme=<tema>` hanya bila
+  nilainya valid. Flag itu mengemulasi media query
+  `prefers-color-scheme` — aplikasi bertema class/manual tidak terpengaruh.
+- `builder_list_files` memakai `listProjectFiles` (`src/files.ts`):
+  penelusuran DFS terurut dengan pengecualian direktori berat + direktori
+  dotfile, tanpa mengikuti symlink, kedalaman ≤6, entri ≤500. Path
+  selalu relatif terhadap root proyek; direktori target sendiri
+  divalidasi leksikal + realpath seperti path-guard write.
 
 ## Parser error (errors.ts)
 

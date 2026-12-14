@@ -22,6 +22,12 @@ beserta contoh input/output nyata.
 | `builder_preview` | Mengecek preview jalan atau belum; menjalankan dev server bila mati | `{port?}` | `{ok, url, running, started?, error?}` |
 | `builder_screenshot` | Mengambil gambar preview yang sedang jalan | `{url?, route?}` | `{ok, file}` + gambar PNG |
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
+| `builder_set_route` | Menyimpan route untuk screenshot berikutnya | `{route}` | `{ok, route}` |
+| `builder_set_theme` | Menyimpan tema light/dark untuk screenshot | `{theme}` | `{ok, theme}` |
+| `builder_list_files` | Melihat struktur file proyek | `{dir?}` | `{ok, files:[...]}` |
+
+Level 2 (tiga tool terakhir) membuat iterasi UI bebas tebak: route dan tema
+disimpan sebagai state sesi dan dipakai `builder_screenshot` berikutnya.
 
 Di dalam Code Mode, tool yang sama muncul sebagai `tools.builder.write_file`,
 `tools.builder.preview`, `tools.builder.screenshot`, dan
@@ -184,7 +190,9 @@ Input (semua opsional):
 - `url` — URL absolut `http://`/`https://`, atau route relatif seperti
   `/canvas` (diperlakukan sebagai route terhadap preview).
 - `route` — route pada preview yang sedang jalan, mis. `/canvas`.
-  Diabaikan bila `url` diberikan.
+  Diabaikan bila `url` diberikan. Bila keduanya kosong, route yang
+  disimpan `builder_set_route` dipakai; tema yang disimpan
+  `builder_set_theme` diterapkan lewat flag Chrome.
 
 Bila `url` tidak diberikan, preview dipastikan jalan dulu (probe, lalu
 auto-start bila opsi `autoStart` aktif). Hasilnya disimpan menimpa di
@@ -261,17 +269,77 @@ panjang — itu memang sumber token yang menguap.
 
 ---
 
+---
+
+## `builder_set_route` — pindah halaman tanpa nebak URL
+
+Input: `{ "route": "/camp/1" }` → Output: `{ "ok": true, "route": "/camp/1" }`
+
+Menyimpan route sebagai state sesi. Screenshot berikutnya yang dipanggil
+tanpa `url`/`route` membuka route ini pada origin preview yang aktif:
+
+```json
+{"ok":true,"route":"/camp/1"}
+```
+
+Normalisasi dan validasi:
+
+- Tanpa `/` di awal tetap diterima (`camp/1` → `/camp/1`); trailing slash dibuang (`/detail/` → `/detail`); query/hash dipertahankan (`/detail?tab=2`).
+- URL absolut (`https://…`, `//host/…`), spasi, backslash, dan segmen `..` ditolak dengan `{ok:false, route, error}` — state sebelumnya tidak berubah.
+- Urutan prioritas di `builder_screenshot`: input `url` → input `route` → route dari `builder_set_route` → origin preview.
+
+## `builder_set_theme` — ganti tema light/dark untuk screenshot
+
+Input: `{ "theme": "dark" }` → Output: `{ "ok": true, "theme": "dark" }`
+
+Menyimpan tema sebagai state sesi. Screenshot berikutnya meneruskannya ke
+Chrome sebagai `--force-prefers-color-scheme=dark|light`, yaitu emulasi
+media query `prefers-color-scheme` — AI bisa membandingkan dua tema cukup
+dengan memanggil tool ini dua kali, tanpa mengedit file tema.
+
+- Nilai yang diterima hanya `light`/`dark` (di skema tool berupa enum,
+  jadi bentuk lain ditolak sebelum eksekusi; normalisasi internal juga
+  case-insensitive).
+- Batasan jujur: flag ini hanya memengaruhi `prefers-color-scheme`.
+  Aplikasi yang temanya diganti lewat class manual/`localStorage` boleh
+  saja tidak berubah — dalam hal itu tetap perlu mekanisme tema aplikasi
+  sendiri (mis. query `?theme=dark` yang dibaca aplikasi) lewat route.
+
+## `builder_list_files` — lihat struktur proyek
+
+Input: `{}` atau `{ "dir": "src" }` → Output:
+
+```json
+{"ok":true,"files":["src/","src/app.ts","src/components/","src/components/Button.tsx"]}
+```
+
+- Path selalu relatif terhadap **root proyek** (bukan terhadap `dir`),
+  direktori diakhiri `/`. Tanpa `dir`, seluruh proyek ditelusuri.
+- Yang **tidak** ditampilkan/ditelusuri: `node_modules`, `.git`, `dist`,
+  `build`, `.next`, `.nuxt`, `coverage`, dan semua direktori dotfile
+  (`.cache`, `.bun`, …). File dotfile seperti `.gitignore` tetap muncul.
+- Symlink tidak diikuti penelusurannya.
+- Batas: kedalaman 6 dan maksimal 500 entri. Bila batas entri kena,
+  balasan menyertakan `"truncated":true` — persempit dengan `dir`.
+- `dir` di luar proyek, di dalam direktori yang diblokir, atau bukan
+  direktori membalas `{ok:false, files:[], error}`.
+
+---
+
 ## Workflow yang disarankan
 
 Loop kerja UI/painter yang hemat token:
 
-1. `builder_write_file` — tulis/perbarui file UI (tervalidasi).
-2. `builder_preview` — pastikan preview hidup (sekali per sesi biasanya cukup).
-3. `builder_screenshot` — ambil gambar route yang diubah; **lihat** hasilnya.
-4. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
-5. Kembali ke langkah 1.
+1. `builder_list_files` — lihat struktur proyek dulu bila belum tahu file-nya (sekali per sesi biasanya cukup).
+2. `builder_write_file` — tulis/perbarui file UI (tervalidasi).
+3. `builder_preview` — pastikan preview hidup (sekali per sesi biasanya cukup).
+4. `builder_set_route` — arahkan ke halaman yang mau dicek, mis. `/camp/1`; bila perlu bandingkan tema, `builder_set_theme` dengan `dark` lalu `light`.
+5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya.
+6. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
+7. Kembali ke langkah 2.
 
-Tidak perlu menebak port, perintah `vite`, atau isi layar dari kode.
+Tidak perlu menebak port, perintah `vite`, nama file, URL halaman, tema,
+atau isi layar dari kode.
 
 ## Contoh prompt untuk AI
 

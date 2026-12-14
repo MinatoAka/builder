@@ -9,7 +9,33 @@ export interface ScreenshotOptions {
   height: number
   timeoutMs: number
   browserPath?: string
+  /** "light" | "dark" — diteruskan sebagai --force-prefers-color-scheme */
+  colorScheme?: string
   signal?: AbortSignal
+}
+
+/** Susun argumen Chrome headless; diekspor agar bisa ditest tanpa browser. */
+export function buildScreenshotArgs(opts: {
+  url: string
+  outFile: string
+  width: number
+  height: number
+  colorScheme?: string
+}): string[] {
+  const args = [
+    "--headless",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--hide-scrollbars",
+    `--window-size=${opts.width},${opts.height}`,
+    "--virtual-time-budget=5000",
+  ]
+  const scheme = opts.colorScheme?.trim().toLowerCase()
+  if (scheme === "light" || scheme === "dark") {
+    args.push(`--force-prefers-color-scheme=${scheme}`)
+  }
+  args.push(`--screenshot=${opts.outFile}`, opts.url)
+  return args
 }
 
 export type ScreenshotResult = { ok: true; file: string } | { ok: false; error: string }
@@ -89,16 +115,7 @@ export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResul
 
   fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
 
-  const args = [
-    "--headless",
-    "--disable-gpu",
-    "--no-sandbox",
-    "--hide-scrollbars",
-    `--window-size=${opts.width},${opts.height}`,
-    "--virtual-time-budget=5000",
-    `--screenshot=${opts.outFile}`,
-    opts.url,
-  ]
+  const args = buildScreenshotArgs(opts)
 
   return new Promise((resolve) => {
     let settled = false

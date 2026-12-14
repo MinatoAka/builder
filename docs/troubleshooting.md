@@ -48,6 +48,26 @@ akan jalan di sana; tiga tool lain tetap berfungsi.
   tetap ada di path yang dibalas (`<tmpdir>/builder-preview.png`) dan bisa
   dibuka dengan tool `read` bawaan.
 
+## Screenshot tidak berubah tema setelah builder_set_theme
+
+Flag `--force-prefers-color-scheme` hanya mengemulasi media query
+`prefers-color-scheme`. Aplikasi yang temanya ditentukan class manual,
+cookie, atau `localStorage` (bukan media query) tidak akan berubah —
+untuk aplikasi seperti itu arahkan route ke varian tema aplikasi sendiri,
+mis. lewat query yang memang dibaca aplikasi.
+
+Di Code Mode, `theme` juga adalah enum skema (`"light"`/`"dark"`), jadi
+nilai seperti `"Dark"` atau `"sepia"` ditolak sebelum tool jalan — kirim
+persis `light`/`dark` huruf kecil.
+
+## builder_list_files: hasil terpotong / isi folder tidak tampil
+
+- Balasan berisi `"truncated":true` berarti melewati batas 500 entri —
+  persempit dengan `dir`, mis. `{ "dir": "src" }`.
+- `node_modules`, `dist`, `build`, `.git`, dan direktori dotfile
+  (`.cache`, `.bun`, …) memang sengaja tidak ditelusuri; file dotfile
+  (`.gitignore`) tetap tampil. Symlink tidak diikuti.
+
 ## builder_preview: "tidak ada script dev/start/preview"
 
 `package.json` proyek tidak punya ketiga script itu, atau `package.json`

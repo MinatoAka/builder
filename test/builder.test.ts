@@ -5,11 +5,12 @@ import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import plugin from "../src/index.ts"
+import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
+import { listProjectFiles } from "../src/files.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
-import { findBrowser } from "../src/screenshot.ts"
+import { buildScreenshotArgs, findBrowser } from "../src/screenshot.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -145,11 +146,19 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("empat tool terdaftar dengan nama builder_*", async () => {
+  test("tujuh tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
-      ["builder_get_errors", "builder_preview", "builder_screenshot", "builder_write_file"],
+      [
+        "builder_get_errors",
+        "builder_list_files",
+        "builder_preview",
+        "builder_screenshot",
+        "builder_set_route",
+        "builder_set_theme",
+        "builder_write_file",
+      ],
     )
   })
 
@@ -267,6 +276,116 @@ describe("builder_screenshot", () => {
   test("findBrowser mengembalikan string path atau undefined, tidak pernah throw", () => {
     const found = findBrowser("/tidak/ada/chrome-builder-test")
     assert.ok(found === undefined || typeof found === "string")
+  })
+})
+
+describe("level 2: set_route / set_theme / list_files", () => {
+  test("normalizeRoute: tambah slash, buang trailing, tolak URL absolut & spasi", () => {
+    assert.deepEqual(normalizeRoute("camp/1"), { ok: true, route: "/camp/1" })
+    assert.deepEqual(normalizeRoute("/detail/"), { ok: true, route: "/detail" })
+    assert.deepEqual(normalizeRoute("/"), { ok: true, route: "/" })
+    assert.equal(normalizeRoute("/detail?tab=2").route, "/detail?tab=2")
+    assert.equal(normalizeRoute("https://example.com/detail").ok, false)
+    assert.equal(normalizeRoute("//example.com/x").ok, false)
+    assert.equal(normalizeRoute("/a b").ok, false)
+    assert.equal(normalizeRoute("/a/../b").ok, false)
+    assert.equal(normalizeRoute("").ok, false)
+    assert.equal(normalizeRoute(42).ok, false)
+  })
+
+  test("normalizeTheme: hanya light/dark, case-insensitive", () => {
+    assert.deepEqual(normalizeTheme("Dark"), { ok: true, theme: "dark" })
+    assert.deepEqual(normalizeTheme(" light "), { ok: true, theme: "light" })
+    assert.equal(normalizeTheme("sepia").ok, false)
+    assert.equal(normalizeTheme("").ok, false)
+  })
+
+  test("route yang di-set dipakai screenshot; input eksplisit mengalahkan state", () => {
+    const state: any = { route: "/camp/1" }
+    assert.equal(
+      resolveTargetUrl(state, {}, "http://127.0.0.1:5173/"),
+      "http://127.0.0.1:5173/camp/1",
+    )
+    assert.equal(
+      resolveTargetUrl(state, { route: "/detail" }, "http://127.0.0.1:5173/"),
+      "http://127.0.0.1:5173/detail",
+    )
+    assert.equal(
+      resolveTargetUrl(state, { url: "http://127.0.0.1:9999/x" }, "http://127.0.0.1:5173/"),
+      "http://127.0.0.1:9999/x",
+    )
+    assert.equal(
+      resolveTargetUrl({} as any, {}, "http://127.0.0.1:5173/"),
+      "http://127.0.0.1:5173/",
+    )
+  })
+
+  test("builder_set_route/set_theme menyimpan state dan menolak nilai buruk tanpa menimpa", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    assert.deepEqual((await call("builder_set_route", { route: "camp/1" })).parsed, { ok: true, route: "/camp/1" })
+    const badRoute = (await call("builder_set_route", { route: "https://example.com/x" })).parsed
+    assert.equal(badRoute.ok, false)
+
+    assert.deepEqual((await call("builder_set_theme", { theme: "DARK" })).parsed, { ok: true, theme: "dark" })
+    const badTheme = (await call("builder_set_theme", { theme: "sepia" })).parsed
+    assert.equal(badTheme.ok, false)
+    assert.equal(badTheme.theme, "sepia")
+  })
+
+  test("argumen screenshot memuat --force-prefers-color-scheme hanya bila tema di-set", () => {
+    const base = { url: "http://127.0.0.1:5173/", outFile: "/tmp/x.png", width: 1280, height: 800 }
+    assert.ok(buildScreenshotArgs({ ...base, colorScheme: "dark" }).includes("--force-prefers-color-scheme=dark"))
+    assert.ok(buildScreenshotArgs({ ...base, colorScheme: "LIGHT" }).includes("--force-prefers-color-scheme=light"))
+    assert.ok(!buildScreenshotArgs(base).some((a) => a.includes("prefers-color-scheme")))
+    assert.ok(!buildScreenshotArgs({ ...base, colorScheme: "sepia" }).some((a) => a.includes("prefers-color-scheme")))
+  })
+
+  test("list_files: struktur proyek tanpa node_modules/dist/.git, subdir dibatasi", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src/components"), { recursive: true })
+    fs.mkdirSync(path.join(root, "node_modules/pkg"), { recursive: true })
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.mkdirSync(path.join(root, ".git"), { recursive: true })
+    fs.mkdirSync(path.join(root, ".cache/sub"), { recursive: true })
+    fs.writeFileSync(path.join(root, ".cache/sub/junk.txt"), "")
+    fs.writeFileSync(path.join(root, ".gitignore"), "")
+    fs.writeFileSync(path.join(root, "src/app.ts"), "")
+    fs.writeFileSync(path.join(root, "src/components/Button.tsx"), "")
+    fs.writeFileSync(path.join(root, "README.md"), "")
+    fs.writeFileSync(path.join(root, "node_modules/pkg/index.js"), "")
+    fs.writeFileSync(path.join(root, "dist/out.js"), "")
+    fs.writeFileSync(path.join(root, ".git/config"), "")
+
+    const { call } = await loadPlugin(root)
+    const all = (await call("builder_list_files", {})).parsed
+    assert.equal(all.ok, true)
+    assert.ok(all.files.includes("src/app.ts"))
+    assert.ok(all.files.includes("src/components/Button.tsx"))
+    assert.ok(all.files.includes("src/components/"))
+    assert.ok(all.files.includes("README.md"))
+    assert.ok(!all.files.some((f: string) => f.startsWith("node_modules/") || f.startsWith("dist/") || f.startsWith(".git/") || f.startsWith(".cache/")))
+    assert.ok(all.files.includes(".gitignore"))
+
+    const sub = (await call("builder_list_files", { dir: "src" })).parsed
+    assert.deepEqual(sub.files, ["src/app.ts", "src/components/", "src/components/Button.tsx"])
+
+    const esc = (await call("builder_list_files", { dir: "../" })).parsed
+    assert.equal(esc.ok, false)
+    assert.deepEqual(esc.files, [])
+
+    const notDir = listProjectFiles(root, "README.md")
+    assert.equal(notDir.ok, false)
+  })
+
+  test("list_files berhenti di batas entri dan menandai truncated", async () => {
+    const root = tempRoot()
+    for (let i = 0; i < 520; i++) fs.writeFileSync(path.join(root, `f${String(i).padStart(3, "0")}.txt`), "")
+    const r = listProjectFiles(root)
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.equal(r.files.length, 500)
+      assert.equal(r.truncated, true)
+    }
   })
 })
 

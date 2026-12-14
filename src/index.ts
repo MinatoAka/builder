@@ -8,6 +8,7 @@ import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { ensurePreview, probe, stopPreview, type PreviewState } from "./preview.ts"
 import { takeScreenshot } from "./screenshot.ts"
+import { listProjectFiles } from "./files.ts"
 
 // Builder tools: tool khusus UI/painter supaya AI tidak menebak-nebak.
 // Semua tool mengembalikan { ok, ... } JSON kecil — bukan log mentah.
@@ -39,11 +40,45 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
   }
 }
 
+export type BuilderTheme = "light" | "dark"
+
 interface State {
   root: string
   options: BuilderOptions
   store: ErrorStore
   preview: PreviewState
+  /** Route yang di-set builder_set_route; dipakai screenshot bila input kosong. */
+  route?: string
+  /** Tema yang di-set builder_set_theme; diteruskan ke Chrome saat screenshot. */
+  theme?: BuilderTheme
+}
+
+/** Normalisasi route untuk builder_set_route: selalu mulai "/", tanpa host/spasi/segmen ".." */
+export function normalizeRoute(input: unknown): { ok: boolean; route: string; error?: string } {
+  if (typeof input !== "string" || !input.trim()) {
+    return { ok: false, route: typeof input === "string" ? input : "", error: "route harus string tidak kosong" }
+  }
+  const raw = input.trim()
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("//") || raw.includes("\\")) {
+    return { ok: false, route: raw, error: "route harus path relatif di dalam aplikasi, contoh /camp/1" }
+  }
+  if (/\s/.test(raw)) return { ok: false, route: raw, error: "route tidak boleh mengandung spasi" }
+  const suffixAt = raw.search(/[?#]/)
+  const pathPart = suffixAt >= 0 ? raw.slice(0, suffixAt) : raw
+  const suffix = suffixAt >= 0 ? raw.slice(suffixAt) : ""
+  if (pathPart.split("/").some((seg) => seg === "..")) {
+    return { ok: false, route: raw, error: "route tidak boleh mengandung segmen .." }
+  }
+  let route = "/" + pathPart.replace(/^\/+/, "")
+  if (route.length > 1) route = route.replace(/\/+$/, "")
+  return { ok: true, route: route + suffix }
+}
+
+/** Normalisasi tema untuk builder_set_theme: hanya light/dark (case-insensitive). */
+export function normalizeTheme(input: unknown): { ok: boolean; theme: BuilderTheme | ""; error?: string } {
+  const value = typeof input === "string" ? input.trim().toLowerCase() : ""
+  if (value === "light" || value === "dark") return { ok: true, theme: value }
+  return { ok: false, theme: value as BuilderTheme | "", error: 'theme harus "light" atau "dark"' }
 }
 
 function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
@@ -90,7 +125,7 @@ async function ensureUp(state: State, port: number | undefined, signal?: AbortSi
   })
 }
 
-function resolveTargetUrl(state: State, input: { url?: string; route?: string }, base: string): string | undefined {
+export function resolveTargetUrl(state: State, input: { url?: string; route?: string }, base: string): string | undefined {
   const rawUrl = input.url?.trim()
   const rawRoute = input.route?.trim()
   if (rawUrl) {
@@ -104,6 +139,7 @@ function resolveTargetUrl(state: State, input: { url?: string; route?: string },
     }
   }
   if (rawRoute) return joinRoute(base, rawRoute)
+  if (state.route) return joinRoute(base, state.route)
   return base
 }
 
@@ -198,6 +234,7 @@ function buildTools(state: State) {
       height: options.screenshotHeight,
       timeoutMs: options.screenshotTimeoutMs,
       browserPath: options.browserPath,
+      colorScheme: state.theme,
       signal: ctx?.signal,
     })
     if (!r.ok) return jsonResult({ ok: false, file: outFile, error: r.error })
@@ -207,7 +244,7 @@ function buildTools(state: State) {
         { type: "text" as const, text: JSON.stringify({ ok: true, file: r.file }) },
         { type: "file" as const, uri: pathToFileURL(r.file).href, mime: "image/png", name: "preview.png" },
       ],
-      metadata: { builder: { url: target } },
+      metadata: { builder: { url: target, ...(state.theme ? { theme: state.theme } : {}) } },
     }
   }
 
@@ -234,7 +271,30 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, errors: store.list(20) })
   }
 
-  return { writeFile, preview, screenshot, getErrors }
+  const setRoute = async (input: any) => {
+    const n = normalizeRoute(input?.route)
+    if (!n.ok) return jsonResult({ ok: false, route: n.route, error: n.error })
+    state.route = n.route
+    return jsonResult({ ok: true, route: n.route })
+  }
+
+  const setTheme = async (input: any) => {
+    const n = normalizeTheme(input?.theme)
+    if (!n.ok) return jsonResult({ ok: false, theme: n.theme, error: n.error })
+    state.theme = n.theme as BuilderTheme
+    return jsonResult({ ok: true, theme: state.theme })
+  }
+
+  const listFiles = async (input: any) => {
+    const dir = typeof input?.dir === "string" ? input.dir : undefined
+    const r = listProjectFiles(root, dir)
+    if (!r.ok) return jsonResult({ ok: false, files: [], error: r.error })
+    const output: Record<string, unknown> = { ok: true, files: r.files }
+    if (r.truncated) output.truncated = true
+    return jsonResult(output)
+  }
+
+  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles }
 }
 
 export default Plugin.define({
@@ -258,7 +318,8 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       editor.namespace({
         name: "builder",
-        description: "Builder tools for UI files: validated write, preview check/start, screenshot, filtered errors",
+        description:
+          "Builder tools for UI files: validated write, preview check/start, route/theme state, screenshot, filtered errors, file listing",
       })
       editor.add({
         name: "write_file",
@@ -316,7 +377,7 @@ export default Plugin.define({
       editor.add({
         name: "screenshot",
         description:
-          "Take a PNG screenshot of the running preview (optionally a route) and return the image so the model can see the UI.",
+          "Take a PNG screenshot of the running preview and return the image so the model can see the UI. Without url/route it uses the route/theme set by builder_set_route/builder_set_theme.",
         input: {
           type: "object",
           properties: {
@@ -354,6 +415,81 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.getErrors,
+      })
+      editor.add({
+        name: "set_route",
+        description:
+          "Set the preview route builder_screenshot should open next (e.g. /camp/1 or /detail), so the model never guesses URLs.",
+        input: {
+          type: "object",
+          properties: {
+            route: { type: "string", description: "In-app route, e.g. /detail or /camp/1 (leading slash optional)" },
+          },
+          required: ["route"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            route: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok", "route"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.setRoute,
+      })
+      editor.add({
+        name: "set_theme",
+        description:
+          "Set the color scheme (light or dark) applied to builder_screenshot via Chrome prefers-color-scheme emulation. Test both themes without editing theme files.",
+        input: {
+          type: "object",
+          properties: {
+            theme: { type: "string", enum: ["light", "dark"], description: '"light" or "dark"' },
+          },
+          required: ["theme"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            theme: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok", "theme"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.setTheme,
+      })
+      editor.add({
+        name: "list_files",
+        description:
+          "List project files/directories as project-relative paths (node_modules/dist/.git excluded), so the model knows the structure without guessing filenames.",
+        input: {
+          type: "object",
+          properties: {
+            dir: { type: "string", description: "Optional sub-directory to list (default: project root)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            files: { type: "array", items: { type: "string" } },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "files"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.listFiles,
       })
     })
 

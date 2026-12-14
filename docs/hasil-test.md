@@ -98,6 +98,43 @@ Balasan nyata:
 
 Kedua file percobaan terkonfirmasi tidak tercipta di disk.
 
+## Level 2: set_route / set_theme / list_files
+
+Ditambahkan setelah commit pertama (`bc3f0cc`). Test baru: 7 test dalam
+suite `level 2: set_route / set_theme / list_files` — total suite menjadi
+**25 test, 8 suites, semua lulus**, dan `tsc --noEmit` tetap bersih.
+
+Yang dicakup test baru:
+
+- `normalizeRoute`: tambah leading slash, buang trailing slash,
+  pertahankan query, tolak URL absolut/`//host`/spasi/segmen `..`/non-string.
+- `normalizeTheme`: hanya `light`/`dark`, case-insensitive (`Dark` → `dark`).
+- Prioritas target screenshot: input `url` > input `route` > state route > origin.
+- `builder_set_route`/`builder_set_theme` lewat wiring plugin: nilai buruk
+  ditolak (`ok:false`) dan state lama tidak tertimpa.
+- `buildScreenshotArgs` memuat `--force-prefers-color-scheme=dark|light`
+  hanya bila tema valid — tanpa browser sungguhan.
+- `builder_list_files`: struktur `src/` tampil, `node_modules`/`dist`/`.git`/
+  `.cache` dikecualikan, `.gitignore` tetap tampil, subdir dibatasi ke
+  isinya, `dir` luar proyek ditolak, `dir` file ditolak.
+- Batas 500 entri terpenuhi → `truncated:true`.
+
+Smoke test runtime pada sesi OpenCode yang menjalankan plugin ini
+(katalog Code Mode langsung berubah menjadi 7 tool builder):
+
+```json
+{ "route": { "ok": true, "route": "/camp/1" } }
+{ "theme": { "ok": true, "theme": "dark" } }
+{ "files": ["builder/src/errors.ts", "builder/src/files.ts", "builder/src/index.ts", "builder/src/paths.ts", "builder/src/preview.ts", "builder/src/screenshot.ts", "builder/src/syntax.ts"] }
+```
+
+Dua temuan dari smoke test yang ikut diperbaiki/didokumentasikan:
+(1) di Code Mode nilai `theme` di luar enum `light`/`dark` ditolak skema
+sebelum eksekusi — sesuai desain, model mengirim huruf kecil;
+(2) penelusuran `list_files` awalnya ikut masuk direktori dotfile
+(`.cache/`, `.bun/`) sehingga penuh noise — sekarang direktori dotfile
+dikecualikan dari penelusuran (file dotfile tetap ditampilkan).
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di
