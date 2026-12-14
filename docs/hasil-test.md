@@ -334,6 +334,9 @@ Total test menjadi **69** setelah suite TUI: audit teks murni
 (overflow dengan lebar CJK, garbled U+FFFD, layar kosong) dan
 integration capture → keys → audit pada skrip menu sungguhan lewat
 tmux (atau jalur jujur "tmux tidak ditemukan" bila binary-nya absen).
+Patch v0.8.1: tanpa `command`, proyek TS/JS kini terdeteksi dari
+script `start`/`dev` di `package.json` (teruji capture → keys
+end-to-end lewat `npm run start` fixture), total test menjadi 70.
 Dua hal ketahuan saat pengembangan dan diperbaiki: polling layar
 untuk `tui_keys` sekarang menunggu snapshot *berubah* dari sebelum
 key dikirim (bukan sekadar tidak kosong), dan helper `tmux` yang

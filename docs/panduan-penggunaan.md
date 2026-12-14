@@ -622,7 +622,9 @@ lewat sesi **tmux** asli (PTY sungguhan), masuk grup auto-hide `tui`
 - **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, stop?}` →
   `{ok, session, stopped, cols, rows, lines, screen}`. Tanpa `session`,
   menjalankan `command` (array argv, tanpa shell) di pane baru —
-  default `go run .` bila ada `go.mod`. Dengan `session`, menangkap
+  default `go run .` bila ada `go.mod`, atau script `start`/`dev`
+  dari `package.json` (package manager dari lockfile) untuk proyek
+  TS/JS. Dengan `session`, menangkap
   ulang sesi yang dibuat panggilan sebelumnya. Polling sampai layar
   tidak kosong atau `waitMs` habis. `stop: true` mematikan sesi
   sesudah capture.

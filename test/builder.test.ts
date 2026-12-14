@@ -1466,6 +1466,31 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("capture default TS: tanpa command memakai script start dari package.json", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "menu.sh"),
+      "#!/bin/sh\nprintf 'Menu TS\\nPilih sesuatu\\n'\nread -r kunci\nprintf 'OK: %s\\n' \"$kunci\"\nsleep 30\n",
+    )
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "fixture-tui", private: true, scripts: { start: "sh menu.sh" } }),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { cols: 40, rows: 10, waitMs: 6000 })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux/)
+        return
+      }
+      assert.match(cap.screen, /Menu TS/)
+      const { parsed: after } = await call("builder_tui_keys", { session: cap.session, keys: ["x", "Enter"], waitMs: 2000, stop: true })
+      assert.match(after.screen, /OK: x/)
+    } finally {
+      cleanup()
+    }
+  })
+
   test("tui_capture menolak sesi asing dan command tak valid", async () => {
     const { call } = await loadPlugin(tempRoot())
     const { parsed: unknown } = await call("builder_tui_keys", { session: "bukan-sesi-kita", keys: ["q"] })

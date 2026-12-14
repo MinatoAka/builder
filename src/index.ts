@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.ts"
 import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
-import { ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
+import { detectPackageManager, ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
 import { detectApkCommand, detectWebOutDir, directorySizeBytes, findApk, pickExistingOutDir, runCommand, type ApkType } from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
 import { inspectApk, inspectApkSecurity } from "./apk.ts"
@@ -911,7 +911,22 @@ function buildTools(state: State) {
       } else if (fs.existsSync(path.join(root, "go.mod"))) {
         command = ["go", "run", "."]
       } else {
-        return jsonResult({ ok: false, session: "", screen: "", error: "command wajib diisi bila tidak ada go.mod di root (default: go run .)" })
+        // Default TS/JS: script start/dev dari package.json via package manager lockfile.
+        let script: string | undefined
+        try {
+          const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+          script = ["start", "dev"].find((s) => typeof pkg?.scripts?.[s] === "string" && pkg.scripts[s].trim())
+        } catch {}
+        if (script) {
+          command = [detectPackageManager(root), "run", script]
+        } else {
+          return jsonResult({
+            ok: false,
+            session: "",
+            screen: "",
+            error: "command wajib diisi bila tidak ada go.mod maupun script start/dev di package.json root",
+          })
+        }
       }
       const started = await startTuiSession({ root, command, cols, rows, signal: ctx?.signal })
       if (!started.ok) return jsonResult({ ok: false, session: "", screen: "", error: started.error })

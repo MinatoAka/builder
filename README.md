@@ -65,7 +65,7 @@ builder/
 │   ├── http.ts                Fetch dengan timeout bersama
 │   ├── tui.ts                 Sesi tmux TUI: capture/keys/audit layar terminal
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       69 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux)
+├── test/builder.test.ts       70 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
