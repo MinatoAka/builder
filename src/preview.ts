@@ -1,6 +1,10 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { spawn, type ChildProcess } from "node:child_process"
+import { childAlive, killProcessGroup } from "./process.ts"
+import { fetchWithTimeout } from "./http.ts"
+import { VITE_CONFIG_FILES } from "./viteconfig.ts"
+// konstanta config Vite tinggal di viteconfig.ts (loader plugin + cache modul)
 
 export interface PreviewState {
   child?: ChildProcess
@@ -8,6 +12,8 @@ export interface PreviewState {
   url?: string
   /** ring buffer output server terakhir (untuk builder_get_errors + deteksi port) */
   output: string
+  /** jumlah char output yang sudah diparse get_errors (kurson anti-duplikat) */
+  outputConsumed?: number
   script?: string
 }
 
@@ -32,36 +38,51 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** true bila ada server HTTP yang menjawab di URL itu (status apa pun). */
 export async function probe(url: string, timeoutMs = 900, signal?: AbortSignal): Promise<boolean> {
-  const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), timeoutMs)
-  const onAbort = () => ctl.abort()
-  signal?.addEventListener("abort", onAbort, { once: true })
+  if (signal?.aborted) return false
   try {
-    await fetch(url, { signal: ctl.signal, redirect: "manual" })
+    await fetchWithTimeout(url, timeoutMs, { redirect: "manual", signal })
     return true
   } catch {
     return false
-  } finally {
-    clearTimeout(timer)
-    signal?.removeEventListener("abort", onAbort)
   }
 }
 
-/** Cari `server.port` di vite.config.* — AI tidak perlu nebak port. */
+function validPort(token: string): number | undefined {
+  const n = Number(token)
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined
+}
+
+/** Cari `server.port` di blok server vite.config.* — AI tidak perlu nebak port. */
 export function findConfigPort(root: string): number | undefined {
-  let entries: string[] = []
-  try {
-    entries = fs.readdirSync(root)
-  } catch {
-    return undefined
-  }
-  for (const name of entries.filter((n) => /^vite\.config\./.test(n)).sort()) {
+  for (const name of VITE_CONFIG_FILES) {
+    let text: string
     try {
-      const text = fs.readFileSync(path.join(root, name), "utf8")
-      const m = text.match(/\bport\s*:\s*(\d{2,5})/)
-      if (m) return Number(m[1])
+      text = fs.readFileSync(path.join(root, name), "utf8")
     } catch {
-      // config tidak terbaca — lanjut ke kandidat berikutnya
+      continue
+    }
+    // buang komentar agar "port:" di komentar tidak ikut terbaca
+    const stripped = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "")
+    const serverAt = stripped.search(/\bserver\s*:\s*\{/)
+    if (serverAt < 0) continue
+    const openBrace = stripped.indexOf("{", serverAt)
+    let depth = 0
+    let end = -1
+    for (let i = openBrace; i < stripped.length; i++) {
+      if (stripped[i] === "{") depth++
+      else if (stripped[i] === "}") {
+        depth--
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    const block = end > openBrace ? stripped.slice(openBrace, end) : stripped.slice(openBrace)
+    const m = block.match(/\bport\s*:\s*(\d{1,5})(?!\d)/)
+    if (m) {
+      const port = validPort(m[1])
+      if (port !== undefined) return port
     }
   }
   return undefined
@@ -69,7 +90,17 @@ export function findConfigPort(root: string): number | undefined {
 
 export type DevCommand = { script: string; program: string; args: string[] }
 
-export type ScriptCommand = DevCommand
+/** Deteksi package manager dari lockfile (dipakai preview, build, dan audit deps). */
+export function detectPackageManager(root: string): string {
+  const has = (n: string) => fs.existsSync(path.join(root, n))
+  return has("pnpm-lock.yaml")
+    ? "pnpm"
+    : has("yarn.lock")
+      ? "yarn"
+      : has("bun.lock") || has("bun.lockb")
+        ? "bun"
+        : "npm"
+}
 
 /**
  * Deteksi package manager (lockfile) + script pertama yang ada dari
@@ -86,15 +117,7 @@ export function findScriptCommand(root: string, candidates: string[]): DevComman
   const script = candidates.find((s) => typeof scripts[s] === "string" && scripts[s].trim())
   if (!script) return undefined
 
-  const has = (n: string) => fs.existsSync(path.join(root, n))
-  const program = has("pnpm-lock.yaml")
-    ? "pnpm"
-    : has("yarn.lock")
-      ? "yarn"
-      : has("bun.lock") || has("bun.lockb")
-        ? "bun"
-        : "npm"
-  return { script, program, args: ["run", script] }
+  return { script, program: detectPackageManager(root), args: ["run", script] }
 }
 
 /** Script dev/preview untuk builder_preview. */
@@ -103,37 +126,42 @@ export function findDevCommand(root: string): DevCommand | undefined {
 }
 
 function discoveredPort(output: string): number | undefined {
-  const matches = [...output.matchAll(/(?:localhost|127\.0\.0\.1):(\d{2,5})/g)]
-  if (!matches.length) return undefined
-  return Number(matches[matches.length - 1][1])
+  let found: number | undefined
+  for (const m of output.matchAll(/(?:localhost|127\.0\.0\.1):(\d{1,5})(?!\d)/g)) {
+    const p = validPort(m[1])
+    if (p !== undefined) found = p
+  }
+  return found
 }
 
 function pushOutput(state: PreviewState, chunk: string): void {
   state.output = (state.output + chunk).slice(-8000)
 }
 
-function childAlive(state: PreviewState): boolean {
-  return !!state.child && state.child.exitCode === null && !state.child.killed
+function previewChildAlive(state: PreviewState): boolean {
+  return childAlive(state.child)
 }
 
-/** Matikan server preview yang di-start plugin ini (dipanggil saat plugin unload). */
+/**
+ * Matikan server preview yang di-start plugin ini (dipanggil saat plugin
+ * unload dan oleh builder_clean). SIGTERM ke seluruh process-group,
+ * eskalasi SIGKILL bila masih hidup, lalu state dibersihkan.
+ */
 export function stopPreview(state: PreviewState): void {
-  if (state.child && childAlive(state)) {
-    const pid = state.child.pid
-    try {
-      // child di-spawn detached sebagai leader process-group: bunuh satu grup
-      // (package manager + server di bawahnya) sekaligus, bukan cuma npm-nya.
-      if (pid) process.kill(-pid, "SIGTERM")
-      else state.child.kill("SIGTERM")
-    } catch {
-      try {
-        state.child.kill("SIGTERM")
-      } catch {
-        // sudah mati — abaikan
-      }
-    }
+  const child = state.child
+  if (child && childAlive(child)) {
+    killProcessGroup(child)
+    const timer = setTimeout(() => {
+      if (childAlive(child)) killProcessGroup(child, true)
+    }, 2000)
+    timer.unref?.()
   }
   state.child = undefined
+  state.port = undefined
+  state.url = undefined
+  state.script = undefined
+  state.output = ""
+  state.outputConsumed = 0
 }
 
 /**
@@ -146,13 +174,25 @@ export async function ensurePreview(opts: EnsureOptions): Promise<EnsureResult> 
   const port = opts.port ?? findConfigPort(root) ?? 5173
   const baseUrl = `http://127.0.0.1:${port}/`
 
+  if (signal?.aborted) {
+    return { ok: false, url: baseUrl, running: false, started: false, error: "dibatalkan" }
+  }
+
   if (await probe(baseUrl, 900, signal)) {
     state.port = port
     state.url = baseUrl
     return { ok: true, url: baseUrl, running: true, started: false }
   }
 
-  if (!autoStart) return { ok: true, url: baseUrl, running: false, started: false }
+  if (!autoStart) {
+    return {
+      ok: false,
+      url: baseUrl,
+      running: false,
+      started: false,
+      error: "preview tidak jalan dan autoStart nonaktif",
+    }
+  }
 
   const cmd = findDevCommand(root)
   if (!cmd) {
@@ -166,7 +206,7 @@ export async function ensurePreview(opts: EnsureOptions): Promise<EnsureResult> 
   }
 
   let startedChild = false
-  if (!childAlive(state)) {
+  if (!previewChildAlive(state)) {
     try {
       const child = spawn(cmd.program, cmd.args, {
         cwd: root,
@@ -177,6 +217,7 @@ export async function ensurePreview(opts: EnsureOptions): Promise<EnsureResult> 
       state.child = child
       state.script = cmd.script
       state.output = ""
+      state.outputConsumed = 0
       startedChild = true
       const onData = (d: any) => pushOutput(state, String(d))
       child.stdout?.on("data", onData)
@@ -200,17 +241,13 @@ export async function ensurePreview(opts: EnsureOptions): Promise<EnsureResult> 
       if (!state.url) state.url = url
       return { ok: true, url: state.url, running: true, started: startedChild }
     }
-    if (found && found !== port) {
-      if (await probe(`http://127.0.0.1:${found}/`, 700, signal)) {
-        state.port = found
-        state.url = `http://127.0.0.1:${found}/`
-        return { ok: true, url: state.url, running: true, started: startedChild }
-      }
-    }
-    if (state.child && state.child.exitCode !== null) break
+    if (state.child && !childAlive(state.child)) break
     await sleep(250)
   }
 
+  if (signal?.aborted) {
+    return { ok: false, url: state.url ?? baseUrl, running: false, started: startedChild, error: "dibatalkan" }
+  }
   const tail = state.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
   return {
     ok: false,

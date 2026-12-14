@@ -1,10 +1,12 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { detectWebOutDir } from "./build.ts"
+import { isInsidePath, toPosixPath } from "./paths.ts"
 
 // Pembersihan artefak build/cache yang dibuat builder_clean.
 // Hanya direktori hasil generate yang dikenal — tidak pernah menyentuh
-// source, dan tidak mengikuti symlink keluar proyek.
+// source, tidak mengikuti symlink keluar proyek, dan target yang
+// mencurigakan ditolak sebagai failure (bukan diam-diam dilewati).
 
 export interface CleanResult {
   removed: string[]
@@ -20,20 +22,21 @@ const CACHE_DIRS = [
   ".angular/cache",
 ]
 
-function toPosix(p: string): string {
-  return p.split(path.sep).join("/")
-}
+// Target yang sama sekali tidak boleh dihapus walau diklaim sebagai outDir
+const DENYLIST = new Set(["src", "app", "lib", "components", "pages", "public", "android", "ios", "node_modules", "package.json"])
 
 /** Daftar target bersih: output dir web terdeteksi + cache preview/build, ter-dedupe. */
 export function cleanTargets(root: string): string[] {
   const targets = [detectWebOutDir(root), ...CACHE_DIRS]
-  return [...new Set(targets.map((t) => toPosix(t.replace(/\/$/, ""))))]
+  return [...new Set(targets.map((t) => toPosixPath(t.replace(/\/$/, ""))))]
 }
 
 /**
- * Hapus semua target yang ada. Target yang merupakan symlink hanya
- * link-nya yang dihapus (target di luar proyek tidak disentuh), dan
- * target yang realpath-nya keluar proyek dilewati.
+ * Hapus semua target yang ada. Target symlink hanya link-nya yang
+ * dihapus (target di luar proyek tidak disentuh). Target yang bukan
+ * direktori, ada di denylist, atau realpath-nya keluar proyek ditolak
+ * dan dicatat sebagai failure — diam-diam hanya untuk yang memang
+ * tidak ada di disk.
  */
 export function cleanProject(root: string): CleanResult {
   const rootAbs = path.resolve(root)
@@ -42,8 +45,14 @@ export function cleanProject(root: string): CleanResult {
 
   for (const rel of cleanTargets(root)) {
     const abs = path.resolve(rootAbs, rel)
-    const relCheck = path.relative(rootAbs, abs)
-    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue
+    if (abs === rootAbs || !isInsidePath(rootAbs, abs)) {
+      failures.push(`${rel}: di luar proyek, dilewati`)
+      continue
+    }
+    if (DENYLIST.has(rel)) {
+      failures.push(`${rel}: masuk denylist (kemungkinan source), dilewati`)
+      continue
+    }
 
     let stat: fs.Stats
     try {
@@ -56,14 +65,23 @@ export function cleanProject(root: string): CleanResult {
       if (stat.isSymbolicLink()) {
         fs.unlinkSync(abs)
       } else {
-        // realpath induk harus tetap di dalam root (antisipasi symlink di tengah path)
+        if (!stat.isDirectory()) {
+          failures.push(`${rel}: bukan direktori, dilewati`)
+          continue
+        }
         const realParent = fs.realpathSync(path.dirname(abs))
-        const realRoot = fs.realpathSync(rootAbs)
+        let realRoot = rootAbs
+        try {
+          realRoot = fs.realpathSync(rootAbs)
+        } catch {}
         const relReal = path.relative(realRoot, realParent)
-        if (relReal.startsWith("..") || path.isAbsolute(relReal)) continue
+        if (relReal === ".." || relReal.startsWith(".." + path.sep) || path.isAbsolute(relReal)) {
+          failures.push(`${rel}: realpath induk di luar proyek, dilewati`)
+          continue
+        }
         fs.rmSync(abs, { recursive: true, force: true })
       }
-      removed.push(rel.endsWith("/") ? rel : `${rel}/`)
+      removed.push(`${rel}/`)
     } catch (err) {
       failures.push(`${rel}: ${(err as Error).message}`)
     }

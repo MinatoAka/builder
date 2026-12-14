@@ -14,6 +14,12 @@ export interface ScreenshotOptions {
   signal?: AbortSignal
 }
 
+export const BROWSER_NOT_FOUND_ERROR =
+  "browser tidak ditemukan (cari chromium/google-chrome di PATH). Install chromium, atau set opsi browserPath / env BUILDER_BROWSER"
+
+/** Flag dasar bersama untuk semua peluncuran Chrome headless (screenshot & CDP). */
+export const CHROME_BASE_ARGS = ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars"]
+
 /** Susun argumen Chrome headless; diekspor agar bisa ditest tanpa browser. */
 export function buildScreenshotArgs(opts: {
   url: string
@@ -23,10 +29,7 @@ export function buildScreenshotArgs(opts: {
   colorScheme?: string
 }): string[] {
   const args = [
-    "--headless",
-    "--disable-gpu",
-    "--no-sandbox",
-    "--hide-scrollbars",
+    ...CHROME_BASE_ARGS,
     `--window-size=${opts.width},${opts.height}`,
     "--virtual-time-budget=5000",
   ]
@@ -62,13 +65,22 @@ const BROWSER_ABSPATHS = [
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
 ]
 
-function isExecutable(p: string): boolean {
+export function isExecutable(p: string): boolean {
   try {
     fs.accessSync(p, fs.constants.X_OK)
     return fs.statSync(p).isFile()
   } catch {
     return false
   }
+}
+
+/** Cari nama biner di PATH (root filesystem dipakai bersama, mis. alat Android). */
+export function findExecutable(name: string): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    const p = path.join(dir, name)
+    if (isExecutable(p)) return p
+  }
+  return undefined
 }
 
 /** Cari biner browser: opsi plugin → env → PATH → path absolut umum. */
@@ -78,15 +90,17 @@ export function findBrowser(explicit?: string): string | undefined {
   const envPath = process.env.BUILDER_BROWSER || process.env.CHROME_PATH
   if (envPath?.trim()) candidates.push(envPath.trim())
 
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
   for (const c of candidates) {
-    if (c.includes(path.sep) || c.includes("/")) {
+    if (c.includes("/") || c.includes(path.sep)) {
       if (isExecutable(c)) return c
-    } else if (isExecutable(c)) {
-      return c
+    } else {
+      // nama telanjang: cari di PATH dan kembalikan path absolutnya,
+      // supaya spawn tidak menebak-nebak dan tidak salah ambil file di CWD
+      const found = findExecutable(c)
+      if (found) return found
     }
   }
-
-  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
   for (const name of BROWSER_NAMES) {
     for (const dir of dirs) {
       const p = path.join(dir, name)
@@ -106,14 +120,18 @@ export function findBrowser(explicit?: string): string | undefined {
 export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResult> {
   const browser = findBrowser(opts.browserPath)
   if (!browser) {
-    return Promise.resolve({
-      ok: false,
-      error:
-        "browser tidak ditemukan (cari chromium/google-chrome di PATH). Install chromium, atau set opsi browserPath / env BUILDER_BROWSER",
-    })
+    return Promise.resolve({ ok: false, error: BROWSER_NOT_FOUND_ERROR })
   }
 
-  fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
+  try {
+    fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
+    // hapus hasil lama: PNG basi tidak boleh dilaporkan sebagai screenshot baru
+    try {
+      fs.unlinkSync(opts.outFile)
+    } catch {}
+  } catch (err) {
+    return Promise.resolve({ ok: false, error: `tidak bisa menyiapkan folder screenshot: ${(err as Error).message}` })
+  }
 
   const args = buildScreenshotArgs(opts)
 
@@ -152,7 +170,7 @@ export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResul
     child.on("close", (code) => {
       try {
         const st = fs.statSync(opts.outFile)
-        if (st.isFile() && st.size > 0) return finish({ ok: true, file: opts.outFile })
+        if (code === 0 && st.isFile() && st.size > 0) return finish({ ok: true, file: opts.outFile })
       } catch {}
       const tail = stderr.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 300)
       finish({

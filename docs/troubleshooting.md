@@ -142,6 +142,28 @@ persis `light`/`dark` huruf kecil.
   `uses-permission` — bukan otomatis tanda parser rusak. Bandingkan
   dengan `aapt2 dump permissions` manual bila ragu.
 
+## Audit keamanan: false-positive / hasil kosong yang membingungkan
+
+- **`builder_audit_secrets` menandai fixture test / contoh dokumentasi** —
+  scanner tidak bisa membedakan kunci palsu yang disengaja di test
+  dengan kunci asli. Nilai yang memang contoh tetap lebih aman dihapus
+  atau dipecah penulisannya di repo publik.
+- **`builder_audit_deps` membalas `ok:false` walau dependensi sehat** —
+  audit/outdated butuh registry (jaringan) dan kadang exit code
+  non-nol yang normal. Bila keduanya tidak menghasilkan data, alasannya
+  ditulis di field `error`; periksa koneksi atau jalankan
+  `npm audit`/`go list -m -u` manual. Di proyek yarn/bun, CVE otomatis
+  tidak didukung tool ini.
+- **`builder_audit_web_security` menandai `missing_csp` di route API/JSON**
+  — pemeriksaan remote mengharapkan halaman HTML. Untuk route API,
+  panggil mode statis saja (`dir`) atau abaikan temuan route tersebut.
+  File scanner itu sendiri (regex pola bahaya di `src/security.ts`)
+  juga bisa tertandai bila repo-nya sendiri yang dipindai.
+- **`builder_audit_apk_security`: `permissions` hanya yang berbahaya** —
+  daftar lengkap permission ada di `builder_audit_apk`. Permission
+  kosong dari tool keamanan berarti tidak ada yang berbahaya, bukan
+  berarti APK-nya tanpa permission sama sekali.
+
 ## builder_preview: "tidak ada script dev/start/preview"
 
 `package.json` proyek tidak punya ketiga script itu, atau `package.json`

@@ -8,7 +8,7 @@ export interface BuilderError {
   message: string
 }
 
-const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g
+const ANSI = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\([0-9A-B])/g
 
 export function cleanAnsi(text: string): string {
   return text.replace(ANSI, "").replace(/\r/g, "")
@@ -25,9 +25,23 @@ function normalizeFile(file: string, root?: string): string {
 }
 
 function looksLikePath(s: string): boolean {
-  if (!s || s.includes("://")) return false
-  if (/\s/.test(s) && !s.includes("/")) return false
-  return s.includes("/") || /\.\w{1,10}$/.test(s)
+  const t = s.trim().replace(/^["']|["']$/g, "")
+  if (!t || t.includes("://") || t.includes("(")) return false
+  const norm = t.replace(/\\/g, "/")
+  if (norm.includes("/")) return true
+  // tanpa slash: hanya nama file ber-ekstensi huruf (bukan token versi seperti "v1.2")
+  return /^[\w.-]+$/.test(t) && /\.[A-Za-z][\w]{0,9}$/.test(t)
+}
+
+const NEGATED_ERROR =
+  /(\b(0|no|none|zero)\s+(\w+\s+){0,2}(errors?|exceptions?|failed|failures?)\b|\berror count:\s*0\b|\bno exceptions\b)/i
+
+function errorKey(e: BuilderError): string {
+  return `${e.file}:${e.line}:${e.message}`
+}
+
+function compareErrors(a: BuilderError, b: BuilderError): number {
+  return a.file.localeCompare(b.file) || a.line - b.line
 }
 
 const GENERIC_ERROR =
@@ -39,10 +53,10 @@ export function parseErrors(text: string, root?: string, limit = 50): BuilderErr
   const found = new Map<string, BuilderError>()
   const push = (file: string, line: number, message: string) => {
     const cleanFile = normalizeFile(file, root)
-    const messageClean = cleanAnsi(message).replace(/\s+/g, " ").trim().slice(0, 300)
+    const messageClean = message.replace(/\s+/g, " ").trim().slice(0, 300)
     if (!messageClean) return
-    const key = `${cleanFile}:${line}:${messageClean}`
-    if (!found.has(key)) found.set(key, { file: cleanFile, line, message: messageClean })
+    const entry = { file: cleanFile, line, message: messageClean }
+    if (!found.has(errorKey(entry))) found.set(errorKey(entry), entry)
   }
 
   let lastGenericMessage = ""
@@ -71,6 +85,14 @@ export function parseErrors(text: string, root?: string, limit = 50): BuilderErr
       continue
     }
 
+    // Pola stack trace: at fn (path:line:col) — HARUS sebelum pola path:line:col,
+    // kalau tidak kolomnya tertukar jadi pesan dan file-nya jadi "at foo (/p/a.js"
+    m = line.match(/^at\s+.*\((.+?):(\d+):(\d+)\)\s*$/)
+    if (m && looksLikePath(m[1])) {
+      push(m[1], Number(m[2]), lastGenericMessage || "stack trace")
+      continue
+    }
+
     // Pola path:line:col: pesan (vite/esbuild/tsc/gcc)
     m = line.match(/^(.+?):(\d+)(?::(\d+))?(?:\s*:\s*|\s+-\s+)(.*)$/)
     if (m && looksLikePath(m[1]) && Number(m[2]) > 0 && !/^\d+$/.test(m[1])) {
@@ -82,23 +104,22 @@ export function parseErrors(text: string, root?: string, limit = 50): BuilderErr
       }
     }
 
-    // Pola stack trace: at fn (path:line:col)
-    m = line.match(/^\s*at\s+.*\((.+?):(\d+):(\d+)\)\s*$/)
-    if (m && looksLikePath(m[1])) {
-      push(m[1], Number(m[2]), lastGenericMessage || "stack trace")
-      continue
-    }
-
     // Baris error generik tanpa lokasi
-    if (GENERIC_ERROR.test(line) && !/^\s*(✓|PASS|ok)\b/.test(line) && !/\b0\s+errors?\b/i.test(line)) {
+    if (
+      GENERIC_ERROR.test(line) &&
+      !/^(✓|PASS|ok)\b/.test(line) &&
+      !/\b0\s+errors?\b/i.test(line) &&
+      !NEGATED_ERROR.test(line)
+    ) {
       lastGenericMessage = line
       push("", 0, line)
+    } else {
+      // pesan generik basi tidak boleh menempel ke stack frame yang tidak berkaitan
+      lastGenericMessage = ""
     }
   }
 
-  return [...found.values()]
-    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
-    .slice(0, Math.max(0, limit))
+  return [...found.values()].sort(compareErrors).slice(0, Math.max(0, limit))
 }
 
 /** Penyimpanan error per sesi: dari validasi write_file, hook shell, dan probe vite. */
@@ -109,7 +130,9 @@ export class ErrorStore {
   add(errors: readonly BuilderError[], replaceFiles: readonly string[] = []): void {
     for (const f of replaceFiles) this.clearFile(f)
     for (const e of errors) {
-      const key = `${e.file}:${e.line}:${e.message}`
+      const key = errorKey(e)
+      // delete dulu agar yang di-add ulang menjadi entri terbaru (tidak ter-eviction)
+      this.map.delete(key)
       this.map.set(key, e)
     }
     if (this.map.size > 500) {
@@ -131,8 +154,6 @@ export class ErrorStore {
   }
 
   list(limit = 20): BuilderError[] {
-    return [...this.map.values()]
-      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
-      .slice(0, limit)
+    return [...this.map.values()].sort(compareErrors).slice(0, Math.max(0, limit))
   }
 }

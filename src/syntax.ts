@@ -19,11 +19,12 @@ export function isCheckableFile(relPath: string): boolean {
 }
 
 type TsModule = any
-let tsCache: TsModule | undefined
-let tsTried = false
+// Cache per root proyek: proyek berbeda bisa punya versi TS berbeda.
+const tsCacheByRoot = new Map<string, TsModule>()
 
 function loadTypeScript(projectRoot: string): TsModule | undefined {
-  if (tsTried && tsCache) return tsCache
+  const cached = tsCacheByRoot.get(projectRoot)
+  if (cached) return cached
   const tryRequire = (from: string) => {
     try {
       return createRequire(from)("typescript")
@@ -35,17 +36,15 @@ function loadTypeScript(projectRoot: string): TsModule | undefined {
   const fromProject = tryRequire(path.join(projectRoot, "package.json"))
   // 2) typescript di sebelah plugin ini (node_modules builder, bila diinstall)
   const fromPlugin = fromProject ?? tryRequire(import.meta.url)
-  if (fromProject || fromPlugin) {
-    tsCache = fromProject ?? fromPlugin
-    tsTried = true
-  }
-  return tsCache
+  const ts = fromProject ?? fromPlugin
+  if (ts) tsCacheByRoot.set(projectRoot, ts)
+  return ts
 }
 
 function lineFromBunError(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err)
   const m = msg.match(/:(\d+):(\d+)/) ?? msg.match(/line[:\s]*(\d+)/i)
-  return m ? Math.max(1, Number(m[1])) : 1
+  return m ? Math.max(1, Number(m[1])) : 0
 }
 
 function checkWithBun(content: string, relPath: string): SyntaxResult | undefined {
@@ -78,20 +77,30 @@ function checkWithTypeScript(content: string, relPath: string, ts: TsModule): Sy
     },
   })
   const errors: BuilderError[] = []
+  const seen = new Set<string>()
   for (const d of result.diagnostics ?? []) {
     if (d.category !== ts.DiagnosticCategory.Error) continue
-    let line = 1
+    let line = 0
     if (d.file && typeof d.start === "number") {
       line = ts.getLineAndCharacterOfPosition(d.file, d.start).line + 1
     }
-    errors.push({
+    const entry = {
       file: relPath,
       line,
       message: ts.flattenDiagnosticMessageText(d.messageText, " ").replace(/\s+/g, " ").trim(),
-    })
+    }
+    const key = `${entry.file}:${entry.line}:${entry.message}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      errors.push(entry)
+    }
   }
   return { errors, checked: true, via: "typescript" }
 }
+
+/** Fitur module yang tidak bisa diparse Script goal — laporkan "tidak diperiksa", bukan error. */
+const MODULE_FEATURE =
+  /(Cannot use 'import\.meta'|import\.meta|await is only valid|top-level await|Cannot use import statement outside a module|Unexpected token 'export'|Illegal return statement)/i
 
 function checkWithVm(content: string, relPath: string): SyntaxResult {
   try {
@@ -99,7 +108,10 @@ function checkWithVm(content: string, relPath: string): SyntaxResult {
     return { errors: [], checked: true, via: "vm" }
   } catch (err) {
     const message = err instanceof Error ? err.message.split("\n")[0] : String(err)
-    let line = 1
+    if (MODULE_FEATURE.test(message)) {
+      return { errors: [], checked: false, via: "skipped-esm" }
+    }
+    let line = 0
     const stack = err instanceof Error ? err.stack ?? "" : ""
     const m = stack.match(new RegExp(`${relPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+)`)) ??
       stack.match(/<anonymous>:(\d+)/)
@@ -124,8 +136,14 @@ export function checkSyntax(content: string, relPath: string, projectRoot: strin
 
   const ext = path.extname(relPath).toLowerCase()
   if (JS_EXTS.has(ext)) {
-    // Script goal menolak import/export statis — jangan laporkan itu sebagai error syntax
-    if (/^\s*(import\s+[\w*{'"(]|export\s+[\w*{]|export\s+default)/m.test(content)) {
+    // Script goal menolak fitur module — jangan laporkan itu sebagai error syntax.
+    // .mjs selalu module;sisanya dideteksi dari pola import/export/import.meta/
+    // top-level await/return-atas (CJS) di awal baris.
+    if (
+      ext === ".mjs" ||
+      /(^|\n)\s*(import\b|export\b|await\s|return\b)/.test(content) ||
+      /\bimport\.meta\b/.test(content)
+    ) {
       return { errors: [], checked: false, via: "skipped-esm" }
     }
     return checkWithVm(content, relPath)

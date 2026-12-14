@@ -254,6 +254,71 @@ Yang dicakup:
   tidak bisa di-start (bukan isu palsu), audit_apk membalas
   `file tidak ditemukan` untuk path yang memang tidak ada.
 
+## Perbaikan audit menyeluruh + Level 5: audit keamanan
+
+Setelah level 4, seluruh plugin diaudit tiga jalur terpisah (modul inti,
+build/APK, index/CDP/audit) — 63 test total sekarang (**+18 test**:
+9 regresi perbaikan audit, 9 fitur Level 5; suites 13 → 17), typecheck
+bersih, CI hijau.
+
+Perbaikan terkonfirmasi yang masuk bareng Level 5, antara lain:
+
+- **Path-guard fail-closed**: symlink di komponen tengah yang belum ada
+  kini terdeteksi lewat realpath leluhur terdekat (sebelumnya
+  `builder_write_file` bisa menulis keluar proyek), nama `..foo`
+  diterima, direktori/NUL ditolak.
+- **Screenshot**: PNG basi tidak lagi dilaporkan sukses (file dihapus
+  sebelum spawn + wajib exit 0), `mkdirSync` yang melempar jadi
+  `ok:false`, panggilan paralel diantrekan pada satu file output, dan
+  `url` relatif kini melewati auto-start preview yang sama.
+- **`runCommand`**: selesai pada `exit` pemimpin (bukan `close`) dengan
+  drain 300ms, timeout/abort menunggu proses mati (SIGTERM→SIGKILL),
+  field `aborted`, output head+tail ber-`StringDecoder`. **`findApk`**
+  kini mencari di `android/app/build/...` (layout Gradle standar) dan
+  memilih varian dari segmen path debug/release. Build web sukses tanpa
+  direktori output yang ditemukan kini `ok:false` yang jujur.
+- **Preview**: port hanya dari blok `server:` (1–65535, urutan config
+  Vite yang benar), child mati-sinyal tidak lagi "hidup", abort dicek
+  sebelum spawn, port eksplisit `builder_preview` diingat tool lain.
+- **`get_errors`**: kurson buffer preview (error yang sudah diperbaiki
+  tidak bangkit lagi) dan preview dipastikan aktif untuk probe Vite.
+- **Kontras**: alpha dikompositkan source-over di Node helper maupun
+  script browser (dulu `rgba(0,0,0,.4)` di atas putih dilaporkan 21:1
+  sempurna). Skor 0 saat tidak ada teks terukur, total/truncated
+  diteruskan ke output.
+- **CDP**: spawn-error browser tidak lagi mematikan proses plugin,
+  satu deadline total, `errorText` navigasi diperiksa (halaman error
+  Chrome tidak lagi diaudit sebagai halaman bersih), abort membatalkan
+  dengan benar, kill process-group.
+- **`builder_clean`**: `outDir` yang menunjuk source (`src` dst.)
+  ditolak sebagai failure eksplisit, bukan dihapus diam-diam.
+
+Level 5 teruji lewat:
+
+- `builder_audit_secrets`: fixture `.env` + kunci palsu format kuat +
+  env/placeholder + file di `node_modules`/`dist` — semua pola kena
+  tepat ({file,line,type}), nilai secret tidak ikut ke balasan.
+  Bug fixture pertama (nilai `.env` tak ber-quote dan prefix
+  `DB_PASSWORD` tanpa word-boundary) ketahuan test dan diperbaiki.
+- `builder_audit_deps`: parser go.mod/go outdated/npm audit pada
+  fixture nyata, ditambah `npm` palsu di PATH — CVE diutamakan atas
+  outdated, versi dari `node_modules` terinstall. Tanpa
+  package.json/go.mod → `ok:false` dengan penjelasan.
+- `builder_audit_web_security`: statis (eval/innerHTML/http/CSP
+  kosong, localhost dikecualikan) dan remote (server lokal: CSP
+  hilang + eval di script yang dimuat halaman).
+- `builder_audit_apk_security`: fixture AXML diperluas aplikasi +
+  activity exported/implisit + network-config cleartext — keempat
+  kategori isu kena, `permissions` hanya berisi yang berbahaya.
+
+Smoke test runtime setelah restart service (cache modul lama yang
+membandel — plugin sempat gagal load sesaat selama edit besar —
+bersih setelah restart): katalog sesi langsung berubah menjadi
+20 tool builder; `audit_secrets` pada folder test repo menangkap
+fixture palsu yang memang disengaja di sana, `audit_web_security`
+statis dan `audit_deps` (go.mod root sesi) membalas wajar,
+`audit_apk_security` pada path hilang membalas `ok:false` eksplisit.
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

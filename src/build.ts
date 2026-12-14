@@ -1,40 +1,35 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { spawn } from "node:child_process"
-import { findScriptCommand } from "./preview.ts"
+import { StringDecoder } from "node:string_decoder"
+import { killProcessGroup } from "./process.ts"
+import { isInsidePath, toPosixPath } from "./paths.ts"
+import { VITE_CONFIG_FILES } from "./viteconfig.ts"
+// daftar file config Vite tinggal di viteconfig.ts
 
 // Eksekusi build (web & APK) + deteksi artefak hasilnya.
 // Log build mentah tidak pernah diteruskan ke model — hanya ringkasan
-// { code, output ekor } untuk di-parse menjadi error terstruktur.
+// error terstruktur hasil parseErrors di pemanggil.
 
 export interface CommandRunResult {
   code: number | null
-  /** ekor output gabungan stdout+stderr (untuk parseErrors) */
+  /** head+tail output gabungan stdout+stderr (untuk parseErrors) */
   output: string
   timedOut: boolean
+  aborted: boolean
   spawnError?: string
 }
 
-const OUTPUT_TAIL_CHARS = 32000
-
-function killGroup(child: ReturnType<typeof spawn>, hard = false): void {
-  const pid = child.pid
-  try {
-    if (pid) process.kill(-pid, hard ? "SIGKILL" : "SIGTERM")
-    else child.kill(hard ? "SIGKILL" : "SIGTERM")
-  } catch {
-    try {
-      child.kill(hard ? "SIGKILL" : "SIGTERM")
-    } catch {
-      // sudah mati
-    }
-  }
-}
+const DEFAULT_OUTPUT_CHARS = 32000
+const HEAD_CHARS = 8000
 
 /**
- * Jalankan satu perintah build sampai selesai (detached sebagai pemimpin
- * process-group, supaya timeout/abort bisa membunuh seluruh grup:
- * package manager / gradle daemon wrapper / flutter tool).
+ * Jalankan satu perintah sampai selesai. Spawn detached sebagai pemimpin
+ * process-group; penyelesaian menunggu event `exit` si pemimpin (dengan
+ * grace singkat untuk drain pipe), bukan `close` — grandchild yang
+ * mewarisi stdout tidak bisa menggantung build sampai timeout.
+ * Timeout/abort: SIGTERM grup → grace → SIGKILL, dan promise baru
+ * resolve setelah proses diketahui mati (atau batas keras terakhir).
  */
 export function runCommand(opts: {
   root: string
@@ -42,19 +37,50 @@ export function runCommand(opts: {
   args: string[]
   timeoutMs: number
   signal?: AbortSignal
+  maxOutputChars?: number
 }): Promise<CommandRunResult> {
+  if (opts.signal?.aborted) {
+    return Promise.resolve({ code: null, output: "", timedOut: false, aborted: true })
+  }
+  const cap = Math.max(1024, opts.maxOutputChars ?? DEFAULT_OUTPUT_CHARS)
+  const headMax = Math.min(HEAD_CHARS, cap)
+
   return new Promise((resolve) => {
-    let output = ""
     let settled = false
     let timedOut = false
+    let aborted = false
     let spawnError: string | undefined
+    let head = ""
+    let tail = ""
+    let total = 0
+    const decStdout = new StringDecoder("utf8")
+    const decStderr = new StringDecoder("utf8")
 
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    let hardTimer: ReturnType<typeof setTimeout> | undefined
+
+    const append = (s: string) => {
+      if (!s) return
+      total += s.length
+      if (head.length < headMax) head = (head + s).slice(0, headMax)
+      tail = (tail + s).slice(-cap)
+    }
+    const combined = (): string => {
+      if (total <= cap) return tail
+      const marker = "\n…[output terpotong]…\n"
+      const keep = Math.max(0, cap - head.length - marker.length)
+      return head + marker + tail.slice(-keep)
+    }
     const finish = (code: number | null) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      for (const t of [timer, drainTimer, killTimer, hardTimer]) if (t) clearTimeout(t)
       if (opts.signal) opts.signal.removeEventListener("abort", onAbort)
-      resolve({ code, output, timedOut, spawnError })
+      append(decStdout.end())
+      append(decStderr.end())
+      resolve({ code, output: combined(), timedOut, aborted, spawnError })
     }
 
     let child: ReturnType<typeof spawn>
@@ -66,40 +92,64 @@ export function runCommand(opts: {
         env: { ...process.env, BROWSER: "none" },
       })
     } catch (err) {
-      resolve({ code: null, output: "", timedOut: false, spawnError: (err as Error).message })
+      resolve({ code: null, output: "", timedOut: false, aborted: false, spawnError: (err as Error).message })
       return
     }
 
-    const onData = (d: unknown) => {
-      output = (output + String(d)).slice(-OUTPUT_TAIL_CHARS)
-    }
-    child.stdout?.on("data", onData)
-    child.stderr?.on("data", onData)
+    child.stdout?.on("data", (d: Buffer) => append(decStdout.write(d)))
+    child.stderr?.on("data", (d: Buffer) => append(decStderr.write(d)))
     child.on("error", (err) => {
       spawnError = err.message
       finish(null)
     })
-    child.on("close", (code) => finish(code))
 
-    const timer = setTimeout(() => {
-      timedOut = true
-      killGroup(child, true)
-      finish(null)
-    }, opts.timeoutMs)
+    let exitCode: number | null = null
+    let exited = false
+    child.on("exit", (code) => {
+      exited = true
+      exitCode = code
+      // beri pipe waktu drain singkat, lalu paksa tutup agar grandchild
+      // yang mewarisi stdout tidak menggantung penyelesaian
+      drainTimer = setTimeout(() => {
+        try {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        } catch {}
+        finish(exitCode)
+      }, 300)
+      drainTimer.unref?.()
+    })
+    child.on("close", (code) => finish(exited ? exitCode : code))
+
+    const terminate = (kind: "timeout" | "abort") => {
+      if (settled || timedOut || aborted) return
+      if (kind === "timeout") timedOut = true
+      else aborted = true
+      killProcessGroup(child)
+      killTimer = setTimeout(() => {
+        killProcessGroup(child, true)
+        hardTimer = setTimeout(() => {
+          try {
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+          } catch {}
+          finish(null)
+        }, 2000)
+        hardTimer.unref?.()
+      }, 1500)
+      killTimer.unref?.()
+    }
+
+    timer = setTimeout(() => terminate("timeout"), opts.timeoutMs)
     timer.unref?.()
 
-    const onAbort = () => {
-      killGroup(child, true)
-      finish(null)
-    }
+    const onAbort = () => terminate("abort")
     if (opts.signal) {
-      if (opts.signal.aborted) onAbort()
+      if (opts.signal.aborted) terminate("abort")
       else opts.signal.addEventListener("abort", onAbort, { once: true })
     }
   })
 }
-
-export { findScriptCommand }
 
 function isDirectory(p: string): boolean {
   try {
@@ -109,26 +159,34 @@ function isDirectory(p: string): boolean {
   }
 }
 
-function toPosix(p: string): string {
-  return p.split(path.sep).join("/")
+export const WEB_OUT_CANDIDATES = ["dist", "build", "out", ".output/public", ".output"]
+
+/** Normalisasi nama direktori relatif; tolak absolut/lolos keluar proyek. */
+function saneRelDir(value: string): string | undefined {
+  const raw = value.trim()
+  if (!raw || path.isAbsolute(raw)) return undefined
+  const norm = toPosixPath(path.normalize(raw))
+  if (!norm || norm === "." || norm === ".." || norm.startsWith("../")) return undefined
+  return norm
 }
 
 /**
  * Tentukan direktori output build web (relatif, tanpa trailing slash):
- * 1) outDir eksplisit di vite.config.*  2) konvensi framework dari deps
- * 3) kandidat yang benar-benar ada di disk  4) default "dist"
+ * 1) outDir eksplisit di vite.config.*  2) distDir/output Next  3) konvensi
+ * framework dari deps  4) kandidat yang ada di disk  5) default "dist"
  */
 export function detectWebOutDir(root: string): string {
   // 1) vite.config outDir
-  try {
-    for (const name of fs.readdirSync(root).filter((n) => /^vite\.config\./.test(n)).sort()) {
-      try {
-        const text = fs.readFileSync(path.join(root, name), "utf8")
-        const m = text.match(/\boutDir\s*:\s*["'`]([^"'`]+)["'`]/)
-        if (m) return toPosix(path.normalize(m[1]))
-      } catch {}
-    }
-  } catch {}
+  for (const name of VITE_CONFIG_FILES) {
+    try {
+      const text = fs.readFileSync(path.join(root, name), "utf8")
+      const m = text.match(/\boutDir\s*:\s*["'`]([^"'`]+)["'`]/)
+      if (m) {
+        const sane = saneRelDir(m[1])
+        if (sane) return sane
+      }
+    } catch {}
+  }
 
   // 2) deps framework
   let deps: Record<string, string> = {}
@@ -141,8 +199,9 @@ export function detectWebOutDir(root: string): string {
   if (deps["@angular/core"]) return "dist"
   if (deps["nuxt"]) return ".output/public"
   if (deps["next"]) {
+    let cfg = ""
     try {
-      const cfg = fs
+      cfg = fs
         .readdirSync(root)
         .filter((n) => /^next\.config\./.test(n))
         .map((n) => {
@@ -153,27 +212,53 @@ export function detectWebOutDir(root: string): string {
           }
         })
         .join("\n")
-      return /output\s*:\s*["']export["']/.test(cfg) ? "out" : ".next"
-    } catch {
-      return ".next"
+    } catch {}
+    const distDir = cfg.match(/\bdistDir\s*:\s*["'`]([^"'`]+)["'`]/)
+    if (distDir) {
+      const sane = saneRelDir(distDir[1])
+      if (sane) return sane
     }
+    return /output\s*:\s*["']export["']/.test(cfg) ? "out" : ".next"
   }
 
   // 3) kandidat yang ada di disk
-  for (const cand of ["dist", "build", "out", ".output/public", ".output"]) {
+  for (const cand of WEB_OUT_CANDIDATES) {
     if (isDirectory(path.join(root, cand))) return cand
   }
   return "dist"
 }
 
+/**
+ * Pilih direktori output yang benar-benar ada setelah build, dari
+ * detected + kandidat — yang paling baru dimodifikasi (agar output basi
+ * tidak dilaporkan). undefined bila tidak ada satu pun.
+ */
+export function pickExistingOutDir(root: string, detected: string): string | undefined {
+  const candidates = [...new Set([detected, ...WEB_OUT_CANDIDATES])]
+  let best: { rel: string; mtimeMs: number } | undefined
+  for (const rel of candidates) {
+    const sane = saneRelDir(rel)
+    if (!sane) continue
+    try {
+      const st = fs.statSync(path.join(root, sane))
+      if (!st.isDirectory()) continue
+      if (!best || st.mtimeMs > best.mtimeMs) best = { rel: sane, mtimeMs: st.mtimeMs }
+    } catch {}
+  }
+  return best?.rel
+}
+
 /** Total ukuran file di sebuah direktori (byte), tanpa mengikuti symlink. */
 export function directorySizeBytes(root: string, relDir: string): number {
-  const base = path.join(root, relDir)
+  const rootAbs = path.resolve(root)
+  const base = path.resolve(rootAbs, relDir)
+  if (base !== rootAbs && !isInsidePath(rootAbs, base)) return 0
   if (!isDirectory(base)) return 0
   let total = 0
   let visited = 0
+  let stop = false
   const walk = (dir: string): void => {
-    if (visited > 20000) return
+    if (stop) return
     let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -181,11 +266,16 @@ export function directorySizeBytes(root: string, relDir: string): number {
       return
     }
     for (const e of entries) {
+      if (stop) return
       visited++
+      if (visited > 20000) {
+        stop = true
+        return
+      }
       const abs = path.join(dir, e.name)
-      if (e.isDirectory()) {
-        if (!e.isSymbolicLink()) walk(abs)
-      } else if (e.isFile()) {
+      // Dirent symlink-tidak-pernah isDirectory/isFile, jadi symlink dilewati alami
+      if (e.isDirectory()) walk(abs)
+      else if (e.isFile()) {
         try {
           total += fs.statSync(abs).size
         } catch {}
@@ -207,24 +297,33 @@ export interface ApkCommand {
 }
 
 /**
- * Deteksi cara build APK: Flutter bila ada pubspec.yaml, selain itu
+ * Deteksi cara build APK: Flutter bila pubspec.yaml adalah proyek Flutter
+ * (ada seksi flutter:, atau tidak ada gradlew sama sekali), selain itu
  * Gradle wrapper (android/gradlew lebih dulu, lalu gradlew di root).
  */
 export function detectApkCommand(root: string, type: ApkType): ApkCommand | undefined {
-  if (fs.existsSync(path.join(root, "pubspec.yaml"))) {
-    return {
-      program: "flutter",
-      args: ["build", "apk", type === "release" ? "--release" : "--debug"],
-      cwdRel: "",
-      via: "flutter",
-    }
-  }
-  const task = type === "release" ? "assembleRelease" : "assembleDebug"
-  const candidates: { rel: string; cwdRel: string }[] = [
+  const pubspecPath = path.join(root, "pubspec.yaml")
+  const gradleCandidates: { rel: string; cwdRel: string }[] = [
     { rel: "android/gradlew", cwdRel: "android" },
     { rel: "gradlew", cwdRel: "" },
   ]
-  for (const c of candidates) {
+  const hasGradle = gradleCandidates.some((c) => fs.existsSync(path.join(root, c.rel)))
+  if (fs.existsSync(pubspecPath)) {
+    let text = ""
+    try {
+      text = fs.readFileSync(pubspecPath, "utf8")
+    } catch {}
+    if (/^flutter\s*:/m.test(text) || !hasGradle) {
+      return {
+        program: "flutter",
+        args: ["build", "apk", type === "release" ? "--release" : "--debug"],
+        cwdRel: "",
+        via: "flutter",
+      }
+    }
+  }
+  const task = type === "release" ? "assembleRelease" : "assembleDebug"
+  for (const c of gradleCandidates) {
     const abs = path.join(root, c.rel)
     if (!fs.existsSync(abs)) continue
     let executable = false
@@ -240,17 +339,32 @@ export function detectApkCommand(root: string, type: ApkType): ApkCommand | unde
 }
 
 /**
- * Cari file APK hasil build di bawah build/: cocokkan kata debug/release
- * pada nama file bila mungkin, lalu ambil yang paling baru.
+ * Cari file APK hasil build. Folder pencarian mengikuti cara build-nya:
+ * Flutter → <root>/build; Gradle → <root>/<cwdRel>/app/build/outputs
+ * (layout standar android/app/build/...) dengan fallback <root>/build.
+ * Pemilihan varian: segmen path debug/release dulu, nama file kedua,
+ * lalu mtime terbaru.
  */
-export function findApk(root: string, type: ApkType): string | undefined {
-  const buildDir = path.join(root, "build")
-  if (!isDirectory(buildDir)) return undefined
+export function findApk(root: string, type: ApkType, cmd?: ApkCommand): string | undefined {
+  const roots: string[] = []
+  const addRoot = (abs: string) => {
+    if (!roots.includes(abs)) roots.push(abs)
+  }
+  if (cmd?.via === "gradle") {
+    addRoot(path.join(root, cmd.cwdRel, "app/build/outputs"))
+    addRoot(path.join(root, cmd.cwdRel, "app/build"))
+    addRoot(path.join(root, cmd.cwdRel, "build"))
+    addRoot(path.join(root, "build"))
+  } else {
+    addRoot(path.join(root, "build"))
+    addRoot(path.join(root, "android/app/build"))
+  }
 
   const found: { rel: string; mtimeMs: number }[] = []
   let visited = 0
+  let stop = false
   const walk = (dir: string, depth: number): void => {
-    if (depth > 8 || visited > 5000) return
+    if (stop || depth > 8) return
     let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -258,23 +372,30 @@ export function findApk(root: string, type: ApkType): string | undefined {
       return
     }
     for (const e of entries) {
+      if (stop) return
       visited++
+      if (visited > 5000) {
+        stop = true
+        return
+      }
       const abs = path.join(dir, e.name)
-      if (e.isDirectory()) {
-        if (!e.isSymbolicLink()) walk(abs, depth + 1)
-      } else if (e.isFile() && e.name.toLowerCase().endsWith(".apk")) {
+      if (e.isDirectory()) walk(abs, depth + 1)
+      else if (e.isFile() && e.name.toLowerCase().endsWith(".apk")) {
         try {
           const st = fs.statSync(abs)
-          if (st.size > 0) found.push({ rel: toPosix(path.relative(root, abs)), mtimeMs: st.mtimeMs })
+          if (st.size > 0) found.push({ rel: toPosixPath(path.relative(root, abs)), mtimeMs: st.mtimeMs })
         } catch {}
       }
     }
   }
-  walk(buildDir, 0)
+  for (const r of roots) {
+    if (isDirectory(r)) walk(r, 0)
+  }
   if (!found.length) return undefined
 
-  const matching = found.filter((f) => path.basename(f.rel).toLowerCase().includes(type))
-  const pool = matching.length ? matching : found
+  const bySegment = found.filter((f) => f.rel.split("/").some((seg) => seg.toLowerCase() === type))
+  const byName = found.filter((f) => path.basename(f.rel).toLowerCase().includes(type))
+  const pool = bySegment.length ? bySegment : byName.length ? byName : found
   pool.sort((a, b) => b.mtimeMs - a.mtimeMs)
   return pool[0].rel
 }

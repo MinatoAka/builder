@@ -26,6 +26,10 @@ beserta contoh input/output nyata.
 | `builder_audit_performance` | Ukuran bundle + waktu load preview | `{}` | `{ok, bundle_kb, load_ms}` |
 | `builder_audit_accessibility` | Tap target, ukuran font, alt text (route) | `{route}` | `{ok, issues:[...]}` |
 | `builder_audit_apk` | Ukuran, permission, SDK sebuah APK | `{apk_path}` | `{ok, apk_mb, permissions:[...], sdk?}` |
+| `builder_audit_secrets` | Secret hardcoded di code/config | `{dir?}` | `{ok, issues:[{file,line,type}]}` |
+| `builder_audit_deps` | Dependensi usang/kena CVE (web & Go) | `{}` | `{ok, issues:[{package,version,severity}]}` |
+| `builder_audit_web_security` | Pola bahaya web + CSP | `{route?, dir?}` | `{ok, issues:[{type,file,line,severity}]}` |
+| `builder_audit_apk_security` | Permission berbahaya, exported, cleartext, debuggable | `{apk_path}` | `{ok, permissions:[bahaya], issues:[...]}` |
 | `builder_preview` | Mengecek preview jalan atau belum; menjalankan dev server bila mati | `{port?}` | `{ok, url, running, started?, error?}` |
 | `builder_screenshot` | Mengambil gambar preview yang sedang jalan | `{url?, route?}` | `{ok, file}` + gambar PNG |
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
@@ -517,6 +521,77 @@ ini tetap jalan dari parser bawaan; dengan SDK, hasilnya
 `aapt2` ditambah parser (union). File bukan `.apk`, tidak ditemukan,
 di luar proyek, atau bukan ZIP valid → `ok:false` + alasan.
 
+## Level 5 — Audit Keamanan
+
+### `builder_audit_secrets` `{dir?}` → `{ok, issues:[{file,line,type}]}`
+
+Memindai file teks proyek (default root; `node_modules`/`dist`/lockfile/
+biner dilewati, maksimal 2000 file @1MB) untuk:
+
+- Kunci terekspos berformat kuat: `private_key` (blok `BEGIN … PRIVATE
+  KEY`), `aws_access_key` (`AKIA…`), `github_token`, `openai_key`,
+  `google_api_key`, `slack_token`, `jwt`, `db_url` (URL berkredensial).
+- Assignment generik ber-quote pada nama seperti `api_key`, `secret`,
+  `password`, `token`, `client_secret` — bertipe `api_key`/`secret`/
+  `password`/`token`. Nilai tak ber-quote hanya dinilai di file `.env*`
+  atau bila tokennya panjang bercampur huruf+angka; placeholder
+  (`your-…`, `example`, `${ENV}`, `process.env.…`) dilewati.
+
+Issue hanya berisi `file`/`line`/`type` — nilai secret **tidak pernah**
+ikut ke balasan. Maksimal 50 issue (`truncated:true` bila lebih).
+Fixture test dan contoh dokumentasi yang memakai kunci palsu memang
+akan ikut tertandai — nilai palsu yang disengaja itu konsekuensi
+scanner yang tidak bisa membaca niat.
+
+### `builder_audit_deps` `{}` → `{ok, issues:[{package,version,severity}]}`
+
+- **Web** (ada `package.json`): manager dideteksi dari lockfile.
+  `npm audit --json`/`pnpm audit --json` untuk CVE (severity dari
+  advisory, versi terinstall dari `node_modules` bila ada), digabung
+  `npm outdated`/`pnpm outdated` untuk yang usang (severity menurut
+  jauhnya lompatan versi: mayor=high, minor=medium, patch=low).
+  Perintah bisa butuh jaringan ke registry; bila audit dan outdated
+  sama-sama tidak menghasilkan data, balasannya `ok:false` + alasan
+  (bukan daftar kosong palsu). Manager `yarn`/`bun` dilaporkan tidak
+  didukung untuk CVE otomatis.
+- **Go** (ada `go.mod`): `go list -m -u` untuk yang punya versi
+  `Update`, ditambah `govulncheck -json` bila binernya ada di PATH
+  (finding-nya ber-severity `high`). Keduanya opsional; yang jalan
+  menghasilkan data hanya yang dipakai.
+- Tidak ada `package.json` **maupun** `go.mod` → `ok:false` + penjelasan.
+
+### `builder_audit_web_security` `{route?, dir?}` → `{ok, issues:[{type,file,line,severity}]}`
+
+Dua mode yang bisa digabung:
+
+- **Statis** (`dir`, atau default seluruh proyek bila `route` kosong):
+  pola per baris di file JS/TS/Vue/HTML — `eval_risk` (`eval(`),
+  `xss_risk` (`.innerHTML =`, `outerHTML`, `insertAdjacentHTML`,
+  `document.write`, `v-html=`, `dangerouslySetInnerHTML`, `new Function(`),
+  `insecure_http` (URL `http://` eksternal; localhost dan namespace
+  SVG `www.w3.org` dikecualikan), dan `missing_csp` untuk meta CSP
+  dengan `content` kosong.
+- **Remote** (`route`): preview memastikan hidup, halaman di-fetch —
+  header/meta CSP yang hilang atau kosong menjadi `missing_csp`,
+  markup halaman dipindai pola yang sama, dan script se-origin yang
+  dimuat halaman (maks. 20) ikut dipindai baris demi baris.
+
+### `builder_audit_apk_security` `{apk_path}` → `{ok, permissions:[bahaya saja], issues}`
+
+Memakai parser manifest yang sama dengan `builder_audit_apk` (tanpa
+`aapt2` pun jalan), lalu memeriksa:
+
+- `dangerous_permission` (severity `high`) untuk setiap permission
+  berlevel dangerous yang hadir — field `permissions` balasan hanya
+  berisi yang berbahaya ini, bukan semua permission.
+- `cleartext` (`high`): `usesCleartextTraffic=true` pada
+  `<application>`, atau `cleartextTrafficPermitted="true"` pada
+  network-security-config XML yang dirujuk/di APK.
+- `debuggable` (`high`): `android:debuggable=true`.
+- `exported_component`: komponen dengan `android:exported=true`
+  (`high`), atau ber-`intent-filter` tanpa atribut exported eksplisit
+  (`medium`, implisit).
+
 ---
 
 ## Workflow yang disarankan
@@ -530,8 +605,9 @@ Loop kerja UI/painter yang hemat token:
 4. `builder_set_route` — arahkan ke halaman yang mau dicek, mis. `/camp/1`; bila perlu bandingkan tema, `builder_set_theme` dengan `dark` lalu `light`.
 5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya. Bila perlu angka, `builder_audit_layout`/`builder_audit_contrast`/`builder_audit_accessibility` untuk route yang sama, dan `builder_audit_performance` untuk ukuran+load.
 6. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
-7. Bila hasil screenshot sudah benar: `builder_build_web` untuk membuktikan build production lolos (web), dan/atau `builder_build_apk` untuk APK-nya, lalu `builder_audit_apk` pada file hasil build. Error build apa pun muncul terfilter di hasil tool ini dan di `builder_get_errors`.
-8. Kembali ke langkah 2.
+7. Bila hasil screenshot sudah benar: `builder_build_web` untuk membuktikan build production lolos (web), dan/atau `builder_build_apk` untuk APK-nya, lalu `builder_audit_apk` + `builder_audit_apk_security` pada file hasil build. Error build apa pun muncul terfilter di hasil tool ini dan di `builder_get_errors`.
+8. Sebelum rilis: `builder_audit_secrets`, `builder_audit_deps`, dan `builder_audit_web_security` (statis + route), lalu perbaiki temuannya.
+9. Kembali ke langkah 2.
 
 Tidak perlu menebak port, perintah `vite`, nama file, URL halaman, tema,
 atau isi layar dari kode.

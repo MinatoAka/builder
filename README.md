@@ -33,6 +33,10 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_audit_performance` | Ukuran bundle output build (KB) + waktu load preview (ms). |
 | `builder_audit_accessibility` | Cek tap target <44px, font <12px, dan gambar tanpa `alt`. |
 | `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
+| `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`). |
+| `builder_audit_deps` | Cek dependensi web (npm/pnpm) dan Go yang usang/kena CVE. |
+| `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis dan/atau dari preview. |
+| `builder_audit_apk_security` | Cek keamanan APK: permission berbahaya, komponen exported, cleartext traffic, debuggable. |
 
 ## Struktur
 
@@ -41,7 +45,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 16 tool, hook shell
+│   ├── index.ts               Registrasi plugin, 20 tool, hook shell
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -54,8 +58,13 @@ builder/
 │   ├── clean.ts               Penghapusan artefak/cache untuk builder_clean
 │   ├── audit.ts               Script audit DOM (layout/kontras/aksesibilitas)
 │   ├── cdp.ts                 Klien Chrome DevTools minimal (launch + evaluate)
-│   └── apk.ts                 Inspeksi APK: ZIP + parser AXML + aapt2
-├── test/builder.test.ts       45 test (pure logic + wiring + preview/build/audit asli)
+│   ├── apk.ts                 Inspeksi APK: ZIP + parser AXML + aapt2
+│   ├── security.ts            Scanner secrets + pola keamanan web statis/remote
+│   ├── deps.ts                Audit dependensi npm/pnpm & Go
+│   ├── process.ts             Helper kill process-group bersama
+│   ├── http.ts                Fetch dengan timeout bersama
+│   └── viteconfig.ts          Urutan file config Vite
+├── test/builder.test.ts       63 test (pure logic + wiring + preview/build/audit asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

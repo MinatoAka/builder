@@ -8,16 +8,19 @@ import { fileURLToPath } from "node:url"
 import * as zlib from "node:zlib"
 import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
 import { contrastRatio, parseRgb } from "../src/audit.ts"
-import { inspectApk, parseAndroidManifest } from "../src/apk.ts"
+import { findAndroidTool, inspectApk, parseAndroidManifest } from "../src/apk.ts"
+import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
+import { parseGoMod, parseGoOutdated, parseNpmAudit } from "../src/deps.ts"
+import { findConfigPort } from "../src/preview.ts"
 import { listProjectFiles } from "../src/files.ts"
-import { detectApkCommand, detectWebOutDir, findApk } from "../src/build.ts"
+import { detectApkCommand, detectWebOutDir, findApk, runCommand } from "../src/build.ts"
 import { validateXml } from "../src/svg.ts"
 import { checkPainter } from "../src/painter.ts"
 import { cleanProject } from "../src/clean.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
-import { buildScreenshotArgs, findBrowser } from "../src/screenshot.ts"
+import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -153,16 +156,20 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("enam belas tool terdaftar dengan nama builder_*", async () => {
+  test("dua puluh tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
         "builder_audit_accessibility",
         "builder_audit_apk",
+        "builder_audit_apk_security",
         "builder_audit_contrast",
+        "builder_audit_deps",
         "builder_audit_layout",
         "builder_audit_performance",
+        "builder_audit_secrets",
+        "builder_audit_web_security",
         "builder_build_apk",
         "builder_build_web",
         "builder_check_painter",
@@ -305,7 +312,7 @@ describe("level 2: set_route / set_theme / list_files", () => {
     assert.equal(normalizeRoute("//example.com/x").ok, false)
     assert.equal(normalizeRoute("/a b").ok, false)
     assert.equal(normalizeRoute("/a/../b").ok, false)
-    assert.equal(normalizeRoute("").ok, false)
+    assert.deepEqual(normalizeRoute(""), { ok: true, route: "" })
     assert.equal(normalizeRoute(42).ok, false)
   })
 
@@ -313,7 +320,8 @@ describe("level 2: set_route / set_theme / list_files", () => {
     assert.deepEqual(normalizeTheme("Dark"), { ok: true, theme: "dark" })
     assert.deepEqual(normalizeTheme(" light "), { ok: true, theme: "light" })
     assert.equal(normalizeTheme("sepia").ok, false)
-    assert.equal(normalizeTheme("").ok, false)
+    assert.deepEqual(normalizeTheme(""), { ok: true, theme: "auto" })
+    assert.deepEqual(normalizeTheme("auto"), { ok: true, theme: "auto" })
   })
 
   test("route yang di-set dipakai screenshot; input eksplisit mengalahkan state", () => {
@@ -591,8 +599,8 @@ describe("check_painter: syntax JS + SVG di disk", () => {
     fs.writeFileSync(path.join(root, "readme.txt"), "halo\n")
 
     const { call } = await loadPlugin(root)
-    assert.deepEqual((await call("builder_check_painter", { path: "assets/icon.svg" })).parsed, { ok: true, valid: true })
-    assert.deepEqual((await call("builder_check_painter", { path: "src/painter.js" })).parsed, { ok: true, valid: true })
+    assert.deepEqual((await call("builder_check_painter", { path: "assets/icon.svg" })).parsed, { ok: true, valid: true, checked: true })
+    assert.deepEqual((await call("builder_check_painter", { path: "src/painter.js" })).parsed, { ok: true, valid: true, checked: true })
 
     const bad = (await call("builder_check_painter", { path: "src/rusak.js" })).parsed
     assert.equal(bad.ok, true)
@@ -850,6 +858,26 @@ describe("level 4: audit_apk (AXML + aapt)", () => {
     return buf
   }
 
+  function attrBool(nameIdx: number, value: boolean): Buffer {
+    const buf = Buffer.alloc(20)
+    buf.writeUInt32LE(0xffffffff, 0)
+    buf.writeUInt32LE(nameIdx, 4)
+    buf.writeInt32LE(-1, 8)
+    buf.writeUInt16LE(8, 12)
+    buf[15] = 0x12
+    buf.writeInt32LE(value ? -1 : 0, 16)
+    return buf
+  }
+
+  function endElement(nameIdx: number): Buffer {
+    const buf = Buffer.alloc(16)
+    buf.writeUInt16LE(0x0103, 0)
+    buf.writeUInt16LE(16, 2)
+    buf.writeUInt32LE(16, 4)
+    buf.writeUInt32LE(nameIdx, 8)
+    return buf
+  }
+
   function buildFixtureApk(): Buffer {
     const strings = [
       "manifest",
@@ -860,6 +888,16 @@ describe("level 4: audit_apk (AXML + aapt)", () => {
       "name",
       "android.permission.CAMERA",
       "android.permission.INTERNET",
+      "application",
+      "usesCleartextTraffic",
+      "debuggable",
+      "activity",
+      "exported",
+      "intent-filter",
+      "MainActivity",
+      "android.permission.CALL_PHONE",
+      "networkSecurityConfig",
+      "@xml/network_security_config",
     ]
     const pool = utf8Pool(strings)
     const elements = Buffer.concat([
@@ -867,6 +905,13 @@ describe("level 4: audit_apk (AXML + aapt)", () => {
       startElement(1, [attr(2, { int: 26 }), attr(3, { int: 34 })]),
       startElement(4, [attr(5, { str: 6 })]),
       startElement(4, [attr(5, { str: 7 })]),
+      startElement(4, [attr(5, { str: 15 })]),
+      startElement(8, [attrBool(9, true), attrBool(10, true), attr(16, { str: 17 })]),
+      startElement(11, [attr(5, { str: 14 }), attrBool(12, true)]),
+      startElement(11, [attr(5, { str: 14 })]),
+      startElement(13, []),
+      endElement(13),
+      endElement(11),
     ])
     const endDoc = Buffer.alloc(8)
     endDoc.writeUInt16LE(0x0101, 0)
@@ -879,35 +924,50 @@ describe("level 4: audit_apk (AXML + aapt)", () => {
     axml.writeUInt32LE(axml.length, 4)
     axmlBody.copy(axml, 8)
 
-    // ZIP berisi satu entri (method deflate) berisi AXML di atas
-    const name = Buffer.from("AndroidManifest.xml")
-    const comp = zlib.deflateRawSync(axml)
-    const crc = crc32(axml)
-    const local = Buffer.alloc(30)
-    local.writeUInt32LE(0x04034b50, 0)
-    local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(8, 8)
-    local.writeUInt32LE(crc, 14)
-    local.writeUInt32LE(comp.length, 18)
-    local.writeUInt32LE(axml.length, 22)
-    local.writeUInt16LE(name.length, 26)
-    const central = Buffer.alloc(46)
-    central.writeUInt32LE(0x02014b50, 0)
-    central.writeUInt16LE(20, 4)
-    central.writeUInt16LE(20, 6)
-    central.writeUInt16LE(8, 10)
-    central.writeUInt32LE(crc, 16)
-    central.writeUInt32LE(comp.length, 20)
-    central.writeUInt32LE(axml.length, 24)
-    central.writeUInt16LE(name.length, 28)
-    const cdOffset = 30 + name.length + comp.length
+    const netConfig = Buffer.from(
+      '<network-security-config><domain-config cleartextTrafficPermitted="true"><domain>example.com</domain></domain-config></network-security-config>',
+    )
+    const entries: { name: string; data: Buffer }[] = [
+      { name: "AndroidManifest.xml", data: axml },
+      { name: "res/xml/network_security_config.xml", data: netConfig },
+    ]
+    const locals: Buffer[] = []
+    const centrals: Buffer[] = []
+    let offset = 0
+    for (const e of entries) {
+      const name = Buffer.from(e.name)
+      const comp = zlib.deflateRawSync(e.data)
+      const crc = crc32(e.data)
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50, 0)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt16LE(8, 8)
+      local.writeUInt32LE(crc, 14)
+      local.writeUInt32LE(comp.length, 18)
+      local.writeUInt32LE(e.data.length, 22)
+      local.writeUInt16LE(name.length, 26)
+      const central = Buffer.alloc(46)
+      central.writeUInt32LE(0x02014b50, 0)
+      central.writeUInt16LE(20, 4)
+      central.writeUInt16LE(20, 6)
+      central.writeUInt16LE(8, 10)
+      central.writeUInt32LE(crc, 16)
+      central.writeUInt32LE(comp.length, 20)
+      central.writeUInt32LE(e.data.length, 24)
+      central.writeUInt16LE(name.length, 28)
+      central.writeUInt32LE(offset, 42)
+      locals.push(Buffer.concat([local, name, comp]))
+      centrals.push(Buffer.concat([central, name]))
+      offset += 30 + name.length + comp.length
+    }
+    const cdSize = centrals.reduce((a, c) => a + c.length, 0)
     const eocd = Buffer.alloc(22)
     eocd.writeUInt32LE(0x06054b50, 0)
-    eocd.writeUInt16LE(1, 8)
-    eocd.writeUInt16LE(1, 10)
-    eocd.writeUInt32LE(46 + name.length, 12)
-    eocd.writeUInt32LE(cdOffset, 16)
-    return Buffer.concat([local, name, comp, central, name, eocd])
+    eocd.writeUInt16LE(entries.length, 8)
+    eocd.writeUInt16LE(entries.length, 10)
+    eocd.writeUInt32LE(cdSize, 12)
+    eocd.writeUInt32LE(offset, 16)
+    return Buffer.concat([...locals, ...centrals, eocd])
   }
 
   test("parseAndroidManifest: permission + SDK dari AXML fixture", () => {
@@ -963,13 +1023,298 @@ describe("level 4: audit_apk (AXML + aapt)", () => {
     assert.equal(missing.ok, false)
   })
 
+  test("audit_apk_security: permission berbahaya, cleartext, debuggable, exported", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "build"), { recursive: true })
+    fs.writeFileSync(path.join(root, "build/app-debug.apk"), buildFixtureApk())
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_audit_apk_security", { apk_path: "build/app-debug.apk" })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.ok(parsed.permissions.includes("android.permission.CAMERA"), JSON.stringify(parsed.permissions))
+    assert.ok(parsed.permissions.includes("android.permission.CALL_PHONE"))
+    assert.ok(!parsed.permissions.includes("android.permission.INTERNET"))
+    const types = parsed.issues.map((i: any) => i.type)
+    assert.ok(types.includes("dangerous_permission"), JSON.stringify(types))
+    assert.ok(types.filter((t: string) => t === "cleartext").length >= 2, JSON.stringify(parsed.issues))
+    assert.ok(types.includes("debuggable"))
+    assert.ok(types.filter((t: string) => t === "exported_component").length >= 2, JSON.stringify(parsed.issues))
+    assert.equal(parsed.sdk?.target, 34)
+  })
+
   test("parseAndroidManifest langsung pada buffer AXML dari fixture ZIP", () => {
     const apk = buildFixtureApk()
     // manifest terkompresi deflate di dalam ZIP — baca dengan mengkompensasi:
     // cara termudah: ambil lewat jalur inspectApk sudah teruji di atas;
     // di sini cukup pastikan buffer sampah tidak throw.
-    assert.deepEqual(parseAndroidManifest(Buffer.from("bukan axml sama sekali")), { permissions: [], sdk: {} })
+    assert.deepEqual(parseAndroidManifest(Buffer.from("bukan axml sama sekali")), {
+      permissions: [],
+      sdk: {},
+      application: {},
+      exported: [],
+    })
     void apk
+  })
+})
+
+describe("audit fixes: paths/errors/syntax/preview/screenshot/clean", () => {
+  test("paths: symlink tengah ke luar ditolak walau subdir tujuan belum ada; ..foo diterima", () => {
+    const root = tempRoot()
+    const outside = tempRoot()
+    fs.symlinkSync(outside, path.join(root, "link"), "dir")
+    assert.equal(resolveInsideProject(root, "link/sub/evil.js").ok, false)
+    fs.mkdirSync(path.join(root, "..foo"), { recursive: true })
+    assert.equal(resolveInsideProject(root, "..foo/x.js").ok, true)
+    assert.equal(resolveInsideProject(root, ".").ok, false)
+  })
+
+  test("errors: stack frame terparse sebagai file yang benar; negasi tidak jadi isu", () => {
+    const errs = parseErrors("Error: boom\n    at foo (/proj/src/b.js:10:5)\nERROR count: 0\nNo exceptions occurred\n", "/proj")
+    assert.ok(errs.some((e) => e.file === "src/b.js" && e.line === 10 && e.message === "Error: boom"), JSON.stringify(errs))
+    assert.ok(!errs.some((e) => /count|No exceptions/i.test(e.message)), JSON.stringify(errs))
+  })
+
+  test("kontras: alpha dikompositkan (transparan tidak lagi sempurna/salah)", () => {
+    const faint = contrastRatio("rgba(0, 0, 0, 0.4)", "rgb(255, 255, 255)") ?? -1
+    assert.ok(faint > 2.5 && faint < 3.2, String(faint))
+    const onTint = contrastRatio("rgb(0, 0, 0)", "rgba(0, 0, 0, 0.05)") ?? -1
+    assert.ok(onTint > 15, String(onTint))
+  })
+
+  test("findConfigPort: hanya blok server, port di luar rentang ditolak", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "vite.config.ts"), "export default { preview: { port: 4173 }, server: { port: 5199 } }\n")
+    assert.equal(findConfigPort(root), 5199)
+    const root2 = tempRoot()
+    fs.writeFileSync(path.join(root2, "vite.config.ts"), "export default { server: { port: 99999 } }\n")
+    assert.equal(findConfigPort(root2), undefined)
+  })
+
+  test("screenshot: browser gagal tidak melaporkan PNG basi sebagai sukses", async () => {
+    const root = tempRoot()
+    const fakeBrowser = path.join(root, "fake-chrome")
+    fs.writeFileSync(fakeBrowser, "#!/bin/sh\nexit 3\n")
+    fs.chmodSync(fakeBrowser, 0o755)
+    const outFile = path.join(root, "preview.png")
+    fs.writeFileSync(outFile, "png basi dari run sebelumnya")
+    const r = await takeScreenshot({
+      url: "http://127.0.0.1:9/",
+      outFile,
+      width: 640,
+      height: 480,
+      timeoutMs: 5000,
+      browserPath: fakeBrowser,
+    })
+    assert.equal(r.ok, false)
+  })
+
+  test("clean: outDir menunjuk src ditolak (denylist) dan source selamat", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "src/app.ts"), "jangan hapus")
+    fs.writeFileSync(path.join(root, "vite.config.ts"), "export default { build: { outDir: 'src' } }\n")
+    const r = cleanProject(root)
+    assert.equal(fs.readFileSync(path.join(root, "src/app.ts"), "utf8"), "jangan hapus")
+    assert.ok(r.failures.some((f) => f.includes("src")), JSON.stringify(r))
+    assert.ok(!r.removed.includes("src/"))
+  })
+
+  test("runCommand: grandchild yang mewarisi stdout tidak menggantung sampai timeout", async () => {
+    const root = tempRoot()
+    const started = Date.now()
+    const r = await runCommand({ root, program: "sh", args: ["-c", "sleep 2 & echo hi"], timeoutMs: 8000 })
+    assert.equal(r.code, 0, JSON.stringify(r))
+    assert.ok(Date.now() - started < 1500, `elapsed ${Date.now() - started}ms`)
+    assert.ok(r.output.includes("hi"))
+  })
+
+  test("findApk layout Gradle standar: android/app/build/.../debug dipilih dari segmen path", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "android"), { recursive: true })
+    fs.writeFileSync(path.join(root, "android/gradlew"), "#!/bin/sh\n")
+    fs.chmodSync(path.join(root, "android/gradlew"), 0o755)
+    const cmd = detectApkCommand(root, "debug")!
+    const dbgDir = path.join(root, "android/app/build/outputs/apk/debug")
+    const relDir = path.join(root, "android/app/build/outputs/apk/release")
+    fs.mkdirSync(dbgDir, { recursive: true })
+    fs.mkdirSync(relDir, { recursive: true })
+    fs.writeFileSync(path.join(dbgDir, "custom.apk"), "x")
+    fs.writeFileSync(path.join(relDir, "custom.apk"), "x")
+    assert.equal(findApk(root, "debug", cmd), "android/app/build/outputs/apk/debug/custom.apk")
+  })
+
+  test("findAndroidTool: build-tools versi tertinggi yang stabil menang", () => {
+    const sdk = tempRoot()
+    for (const v of ["9.0.0", "35.0.0-rc1", "34.0.10", "35.0.0"]) {
+      const dir = path.join(sdk, "build-tools", v)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "aapt2"), "")
+      fs.chmodSync(path.join(dir, "aapt2"), 0o755)
+    }
+    const prevHome = process.env.ANDROID_HOME
+    const prevPath = process.env.PATH
+    process.env.ANDROID_HOME = sdk
+    process.env.PATH = tempRoot() // tanpa aapt2 di PATH
+    try {
+      assert.equal(findAndroidTool(), path.join(sdk, "build-tools", "35.0.0", "aapt2"))
+    } finally {
+      if (prevHome === undefined) delete process.env.ANDROID_HOME
+      else process.env.ANDROID_HOME = prevHome
+      process.env.PATH = prevPath
+    }
+  })
+})
+
+describe("level 5: audit_secrets", () => {
+  test("menemukan secret hardcoded tanpa membocorkan nilainya; placeholder/env dilewati; node_modules/dist dilewati", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.mkdirSync(path.join(root, "node_modules/pkg"), { recursive: true })
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, ".env"), "DB_PASSWORD=rahasia-kuat-123\n")
+    fs.writeFileSync(
+      path.join(root, "src/app.ts"),
+      [
+        'const key = "sk-' + "x".repeat(32) + '"',
+        'export const AWS = "AKIA1234567890ABCDEF"',
+        "const fromEnv = process.env.API_KEY",
+        'const tmpl = "your-api-key-here"',
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "src/key.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n")
+    fs.writeFileSync(path.join(root, "node_modules/pkg/x.js"), 'const k = "sk-' + "y".repeat(32) + '"\n')
+    fs.writeFileSync(path.join(root, "dist/bundle.js"), 'const k = "sk-' + "z".repeat(32) + '"\n')
+
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_audit_secrets", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    const types = parsed.issues.map((i: any) => `${i.file}:${i.line}:${i.type}`)
+    assert.ok(types.includes(".env:1:password"), JSON.stringify(types))
+    assert.ok(types.includes("src/app.ts:1:openai_key"), JSON.stringify(types))
+    assert.ok(types.includes("src/app.ts:2:aws_access_key"), JSON.stringify(types))
+    assert.ok(types.includes("src/key.pem:1:private_key"), JSON.stringify(types))
+    assert.ok(!parsed.issues.some((i: any) => i.file.startsWith("node_modules/") || i.file.startsWith("dist/")))
+    assert.ok(!JSON.stringify(parsed).includes("rahasia-kuat"))
+  })
+
+  test("scanSecrets menghormati parameter dir", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "src/a.js"), 'const password = "supersecret1"\n')
+    fs.writeFileSync(path.join(root, "lain.js"), 'const password = "supersecret2"\n')
+    const r = scanSecrets(root, "src")
+    assert.deepEqual(r.issues, [{ file: "src/a.js", line: 1, type: "password" }])
+  })
+})
+
+describe("level 5: audit_deps", () => {
+  test("parseGoMod blok require; parseGoOutdated menandai yang tertinggal", () => {
+    const mods = parseGoMod("module x\nrequire (\n  example.com/a v1.2.3\n  example.com/b v0.1.0 // indirect\n)\nrequire example.com/c v2.0.0\n")
+    assert.deepEqual(mods, [
+      { path: "example.com/a", version: "v1.2.3" },
+      { path: "example.com/b", version: "v0.1.0" },
+      { path: "example.com/c", version: "v2.0.0" },
+    ])
+    const out = parseGoOutdated("example.com/a|v1.2.3|v1.3.0\nexample.com/c|v2.0.0|\n")
+    assert.deepEqual(out, [{ package: "example.com/a", version: "v1.2.3", severity: "medium" }])
+  })
+
+  test("parseNpmAudit memakai versi terinstall dari node_modules", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "node_modules/lodash"), { recursive: true })
+    fs.writeFileSync(path.join(root, "node_modules/lodash/package.json"), JSON.stringify({ version: "4.17.20" }))
+    const issues = parseNpmAudit(
+      JSON.stringify({ vulnerabilities: { lodash: { severity: "high", range: "<4.17.21" } } }),
+      root,
+    )
+    assert.deepEqual(issues, [{ package: "lodash", version: "4.17.20", severity: "high" }])
+  })
+
+  test("audit_deps end-to-end dengan npm palsu: CVE menang atas outdated", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "node_modules/lodash"), { recursive: true })
+    fs.writeFileSync(path.join(root, "node_modules/lodash/package.json"), JSON.stringify({ version: "4.17.20" }))
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", dependencies: { lodash: "^4.17.20" } }))
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "npm"),
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        "  audit) echo '{\"vulnerabilities\":{\"lodash\":{\"severity\":\"high\",\"range\":\"<4.17.21\"}}}'; exit 1;;",
+        "  outdated) echo '{\"lodash\":{\"current\":\"4.17.20\",\"wanted\":\"4.17.21\",\"latest\":\"5.0.0\"}}'; exit 1;;",
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(path.join(binDir, "npm"), 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const { call } = await loadPlugin(root)
+      const { parsed } = await call("builder_audit_deps", {})
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.deepEqual(parsed.issues, [{ package: "lodash", version: "4.17.20", severity: "high" }])
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("audit_deps tanpa package.json/go.mod: gagal jujur", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { parsed } = await call("builder_audit_deps", {})
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.error, /package\.json.*go\.mod/)
+  })
+})
+
+describe("level 5: audit_web_security", () => {
+  test("statis: eval, innerHTML, http eksternal, dan CSP kosong terdeteksi", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "src/app.js"),
+      ["eval(code)", "el.innerHTML = userInput", 'fetch("http://api.example.com/data")', 'fetch("http://localhost:3000/x")', ""].join("\n"),
+    )
+    fs.writeFileSync(
+      path.join(root, "index.html"),
+      '<meta http-equiv="Content-Security-Policy" content="">\n<script src="http://cdn.example.com/x.js"></script>\n',
+    )
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_audit_web_security", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    const keys = parsed.issues.map((i: any) => `${i.type}@${i.file}:${i.line}`)
+    assert.ok(keys.includes("eval_risk@src/app.js:1"), JSON.stringify(keys))
+    assert.ok(keys.includes("xss_risk@src/app.js:2"), JSON.stringify(keys))
+    assert.ok(keys.includes("insecure_http@src/app.js:3"), JSON.stringify(keys))
+    assert.ok(!parsed.issues.some((i: any) => i.file === "src/app.js" && i.line === 4))
+    assert.ok(keys.includes("missing_csp@index.html:0"), JSON.stringify(keys))
+  })
+
+  test("remote: CSP hilang di header/meta dan eval di script yang dimuat", async () => {
+    const root = tempRoot()
+    const { default: http } = await import("node:http")
+    const server = http.createServer((req, res) => {
+      if (req.url === "/app.js") {
+        res.end("eval(halo)\n")
+      } else {
+        res.setHeader("content-type", "text/html")
+        res.end('<html><head><title>x</title></head><body><script src="/app.js"></script></body></html>')
+      }
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const { call } = await loadPlugin(root, { autoStart: false, previewPort: port })
+      const { parsed } = await call("builder_audit_web_security", { route: "/" })
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.ok(parsed.issues.some((i: any) => i.type === "missing_csp"), JSON.stringify(parsed.issues))
+      assert.ok(parsed.issues.some((i: any) => i.type === "eval_risk" && i.file === "/app.js"), JSON.stringify(parsed.issues))
+    } finally {
+      server.close()
+    }
   })
 })
 

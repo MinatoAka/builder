@@ -7,11 +7,14 @@ import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.
 import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
-import { detectApkCommand, detectWebOutDir, directorySizeBytes, findApk, runCommand, type ApkType } from "./build.ts"
+import { detectApkCommand, detectWebOutDir, directorySizeBytes, findApk, pickExistingOutDir, runCommand, type ApkType } from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
-import { inspectApk } from "./apk.ts"
+import { inspectApk, inspectApkSecurity } from "./apk.ts"
+import { auditWebRemote, scanSecrets, scanWebSecurityStatic } from "./security.ts"
+import { auditDependencies } from "./deps.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
+import { fetchWithTimeout } from "./http.ts"
 import { takeScreenshot } from "./screenshot.ts"
 import { listProjectFiles } from "./files.ts"
 
@@ -32,8 +35,12 @@ export interface BuilderOptions {
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): BuilderOptions {
   const o = raw ?? {}
-  const num = (v: unknown, dflt: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : dflt)
-  const port = typeof o.previewPort === "number" && o.previewPort >= 1 && o.previewPort <= 65535 ? o.previewPort : undefined
+  const num = (v: unknown, dflt: number) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : dflt
+  const port =
+    typeof o.previewPort === "number" && Number.isInteger(o.previewPort) && o.previewPort >= 1 && o.previewPort <= 65535
+      ? o.previewPort
+      : undefined
   return {
     enabled: o.enabled !== false,
     autoStart: o.autoStart !== false,
@@ -58,13 +65,17 @@ interface State {
   route?: string
   /** Tema yang di-set builder_set_theme; diteruskan ke Chrome saat screenshot. */
   theme?: BuilderTheme
+  /** Rantai antrean screenshot: panggilan paralel dijalankan berurutan pada file yang sama. */
+  screenshotChain?: Promise<unknown>
 }
 
 /** Normalisasi route untuk builder_set_route: selalu mulai "/", tanpa host/spasi/segmen ".." */
 export function normalizeRoute(input: unknown): { ok: boolean; route: string; error?: string } {
-  if (typeof input !== "string" || !input.trim()) {
-    return { ok: false, route: typeof input === "string" ? input : "", error: "route harus string tidak kosong" }
+  if (typeof input !== "string") {
+    return { ok: false, route: "", error: "route harus string" }
   }
+  // string kosong = cabut route tersimpan (kembali ke default "/")
+  if (!input.trim()) return { ok: true, route: "" }
   const raw = input.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("//") || raw.includes("\\")) {
     return { ok: false, route: raw, error: "route harus path relatif di dalam aplikasi, contoh /camp/1" }
@@ -81,11 +92,14 @@ export function normalizeRoute(input: unknown): { ok: boolean; route: string; er
   return { ok: true, route: route + suffix }
 }
 
-/** Normalisasi tema untuk builder_set_theme: hanya light/dark (case-insensitive). */
-export function normalizeTheme(input: unknown): { ok: boolean; theme: BuilderTheme | ""; error?: string } {
+/** Normalisasi tema: light/dark, atau "auto"/"" untuk mencabut tema tersimpan. */
+export function normalizeTheme(
+  input: unknown,
+): { ok: boolean; theme: BuilderTheme | "auto" | ""; error?: string } {
   const value = typeof input === "string" ? input.trim().toLowerCase() : ""
   if (value === "light" || value === "dark") return { ok: true, theme: value }
-  return { ok: false, theme: value as BuilderTheme | "", error: 'theme harus "light" atau "dark"' }
+  if (value === "" || value === "auto") return { ok: true, theme: "auto" }
+  return { ok: false, theme: value as BuilderTheme | "", error: 'theme harus "light", "dark", atau "auto"' }
 }
 
 function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
@@ -107,16 +121,16 @@ function resultText(result: unknown): string | undefined {
   return undefined
 }
 
-async function fetchText(url: string, timeoutMs: number): Promise<{ status: number; text: string } | undefined> {
-  const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), timeoutMs)
+async function fetchText(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ status: number; text: string } | undefined> {
   try {
-    const res = await fetch(url, { signal: ctl.signal })
+    const res = await fetchWithTimeout(url, timeoutMs, { signal })
     return { status: res.status, text: await res.text() }
   } catch {
     return undefined
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -124,7 +138,7 @@ async function fetchText(url: string, timeoutMs: number): Promise<{ status: numb
 async function ensureUp(state: State, port: number | undefined, signal?: AbortSignal) {
   return ensurePreview({
     root: state.root,
-    port: port ?? state.options.previewPort,
+    port: port ?? state.preview.port ?? state.options.previewPort,
     timeoutMs: state.options.previewTimeoutMs,
     autoStart: state.options.autoStart,
     state: state.preview,
@@ -132,9 +146,13 @@ async function ensureUp(state: State, port: number | undefined, signal?: AbortSi
   })
 }
 
-export function resolveTargetUrl(state: State, input: { url?: string; route?: string }, base: string): string | undefined {
-  const rawUrl = input.url?.trim()
-  const rawRoute = input.route?.trim()
+export function resolveTargetUrl(
+  state: State,
+  input: { url?: unknown; route?: unknown },
+  base: string,
+): string | undefined {
+  const rawUrl = typeof input.url === "string" ? input.url.trim() : undefined
+  const rawRoute = typeof input.route === "string" ? input.route.trim() : undefined
   if (rawUrl) {
     try {
       const u = new URL(rawUrl)
@@ -151,9 +169,61 @@ export function resolveTargetUrl(state: State, input: { url?: string; route?: st
 }
 
 function joinRoute(base: string, route: string): string {
-  const origin = new URL(base)
-  const clean = "/" + route.replace(/^\/+/, "")
-  return origin.origin + clean
+  try {
+    const origin = new URL(base)
+    const clean = "/" + route.replace(/^\/+/, "")
+    return origin.origin + clean
+  } catch {
+    return base
+  }
+}
+
+const secretIssueSchema = {
+  type: "object",
+  properties: {
+    file: { type: "string" },
+    line: { type: "number" },
+    type: { type: "string" },
+  },
+  required: ["file", "line", "type"],
+  additionalProperties: false,
+}
+
+const depIssueSchema = {
+  type: "object",
+  properties: {
+    package: { type: "string" },
+    version: { type: "string" },
+    severity: { type: "string" },
+  },
+  required: ["package", "version", "severity"],
+  additionalProperties: false,
+}
+
+const webSecurityIssueSchema = {
+  type: "object",
+  properties: {
+    type: { type: "string" },
+    file: { type: "string" },
+    line: { type: "number" },
+    severity: { type: "string" },
+  },
+  required: ["type", "file", "line"],
+  additionalProperties: false,
+}
+
+const apkSecurityIssueSchema = {
+  type: "object",
+  properties: {
+    type: { type: "string" },
+    severity: { type: "string" },
+    message: { type: "string" },
+    permission: { type: "string" },
+    component: { type: "string" },
+    source: { type: "string" },
+  },
+  required: ["type", "severity", "message"],
+  additionalProperties: false,
 }
 
 const auditIssueSchema = {
@@ -203,23 +273,40 @@ function buildTools(state: State) {
       }
     }
 
+    let tmp = ""
     try {
       fs.mkdirSync(path.dirname(resolved.abs), { recursive: true })
-      const tmp = `${resolved.abs}.builder-tmp-${process.pid}-${Date.now()}`
+      tmp = `${resolved.abs}.builder-tmp-${process.pid}-${Date.now()}`
       fs.writeFileSync(tmp, content, "utf8")
       fs.renameSync(tmp, resolved.abs)
     } catch (err) {
+      if (tmp) {
+        try {
+          fs.unlinkSync(tmp)
+        } catch {}
+      }
       return jsonResult({ ok: false, path: resolved.rel, error: `gagal tulis file: ${(err as Error).message}` })
     }
 
     // Menulis ke filesystem memicu watcher/HMR dev server dengan sendirinya.
     store.clearFile(resolved.rel)
     store.markWritten(resolved.rel)
-    void ctx?.signal
+    void ctx
     return jsonResult({ ok: true, path: resolved.rel }, { syntaxVia, bytes: Buffer.byteLength(content) })
   }
 
   const preview = async (input: any, ctx: any) => {
+    if (
+      input?.port !== undefined &&
+      (typeof input.port !== "number" || !Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+    ) {
+      return jsonResult({
+        ok: false,
+        url: `http://127.0.0.1:${state.preview.port ?? state.options.previewPort ?? 5173}/`,
+        running: false,
+        error: "port harus bilangan bulat 1-65535",
+      })
+    }
     const port = typeof input?.port === "number" ? input.port : undefined
     const r = await ensureUp(state, port, ctx?.signal)
     const output: Record<string, unknown> = { ok: r.ok, url: r.url, running: r.running }
@@ -228,9 +315,18 @@ function buildTools(state: State) {
     return jsonResult(output, { script: state.preview.script })
   }
 
-  const screenshot = async (input: any, ctx: any) => {
+  const screenshotOnce = async (input: any, ctx: any) => {
+    const rawUrl = typeof input?.url === "string" ? input.url.trim() : ""
+    const rawRoute = typeof input?.route === "string" ? input.route.trim() : ""
+    let absolute = false
+    if (rawUrl) {
+      try {
+        const u = new URL(rawUrl)
+        absolute = u.protocol === "http:" || u.protocol === "https:"
+      } catch {}
+    }
     let base = state.preview.url
-    if (!input?.url?.trim()) {
+    if (!absolute) {
       const up = await ensureUp(state, undefined, ctx?.signal)
       if (!up.running) {
         return jsonResult({
@@ -241,7 +337,11 @@ function buildTools(state: State) {
       }
       base = up.url
     }
-    const target = resolveTargetUrl(state, input ?? {}, base ?? "http://127.0.0.1:5173/")
+    const target = resolveTargetUrl(
+      state,
+      { url: rawUrl || undefined, route: rawRoute || undefined },
+      base ?? "http://127.0.0.1:5173/",
+    )
     if (!target) return jsonResult({ ok: false, file: "", error: "url harus http/https atau route relatif" })
 
     const outFile = path.join(os.tmpdir(), "builder-preview.png")
@@ -266,16 +366,31 @@ function buildTools(state: State) {
     }
   }
 
+  // Screenshot memakai satu file output bersama — panggilan paralel
+  // dijalankan berurutan supaya tidak saling menimpa di tengah jalan.
+  const screenshot = async (input: any, ctx: any) => {
+    const run = () => screenshotOnce(input, ctx)
+    const result = state.screenshotChain ? state.screenshotChain.then(run, run) : run()
+    state.screenshotChain = result.catch(() => {})
+    return result
+  }
+
   const getErrors = async (input: any, ctx: any) => {
     void input
-    void ctx?.signal
-    // 1) output server preview yang ter-buffer plugin
-    if (state.preview.output) store.add(parseErrors(state.preview.output, root))
-    // 2) probe vite: minta transform file terakhir yang ditulis — vite balas error bila ada
+    // 1) output server preview yang ter-buffer plugin — hanya yang belum
+    //    pernah diparse (kurson), supaya error yang sudah diperbaiki
+    //    tidak bangkit lagi dari buffer lama.
+    const buf = state.preview.output
+    const cursor = state.preview.outputConsumed ?? 0
+    const fresh = cursor <= buf.length ? buf.slice(cursor) : buf
+    if (fresh) store.add(parseErrors(fresh, root))
+    state.preview.outputConsumed = buf.length
+    // 2) pastikan preview terdeteksi untuk probe vite di bawah
+    await ensureUp(state, undefined, ctx?.signal)
     const base = state.preview.url
-    if (base && (await probe(base, 900))) {
+    if (base && (await probe(base, 900, ctx?.signal))) {
       for (const rel of store.recent().slice(-10)) {
-        const got = await fetchText(`${base.replace(/\/$/, "")}/${rel}`, 1500)
+        const got = await fetchText(`${base.replace(/\/$/, "")}/${rel}`, 1500, ctx?.signal)
         if (!got || got.status < 400) continue
         const parsed = parseErrors(got.text, root)
         store.add(
@@ -292,15 +407,15 @@ function buildTools(state: State) {
   const setRoute = async (input: any) => {
     const n = normalizeRoute(input?.route)
     if (!n.ok) return jsonResult({ ok: false, route: n.route, error: n.error })
-    state.route = n.route
+    state.route = n.route || undefined
     return jsonResult({ ok: true, route: n.route })
   }
 
   const setTheme = async (input: any) => {
     const n = normalizeTheme(input?.theme)
     if (!n.ok) return jsonResult({ ok: false, theme: n.theme, error: n.error })
-    state.theme = n.theme as BuilderTheme
-    return jsonResult({ ok: true, theme: state.theme })
+    state.theme = n.theme === "auto" ? undefined : (n.theme as BuilderTheme)
+    return jsonResult({ ok: true, theme: n.theme })
   }
 
   const listFiles = async (input: any) => {
@@ -332,6 +447,9 @@ function buildTools(state: State) {
     if (run.spawnError) {
       return jsonResult({ ok: false, dir: "", error: `gagal menjalankan ${cmd.program}: ${run.spawnError}` })
     }
+    if (run.aborted) {
+      return jsonResult({ ok: false, dir: "", errors: [], error: "build dibatalkan" })
+    }
     if (run.code !== 0) {
       const errors = parseErrors(run.output, root, 20)
       if (errors.length) store.add(errors)
@@ -344,16 +462,16 @@ function buildTools(state: State) {
           : `build gagal (exit ${run.code})`,
       })
     }
-    let dir = detectWebOutDir(root)
-    if (!fs.existsSync(path.join(root, dir))) {
-      for (const cand of ["dist", "build", "out", ".output/public", ".output"]) {
-        if (fs.existsSync(path.join(root, cand))) {
-          dir = cand
-          break
-        }
-      }
+    const dir = pickExistingOutDir(root, detectWebOutDir(root))
+    if (!dir) {
+      return jsonResult({
+        ok: false,
+        dir: "",
+        errors: [],
+        error: "build selesai tanpa error, tapi tidak ada direktori output yang ditemukan (dist/build/out/.output)",
+      })
     }
-    return jsonResult({ ok: true, dir: dir.endsWith("/") ? dir : `${dir}/` }, { script: cmd.script })
+    return jsonResult({ ok: true, dir: `${dir}/` }, { script: cmd.script })
   }
 
   const buildApk = async (input: any, ctx: any) => {
@@ -384,6 +502,9 @@ function buildTools(state: State) {
         error: `gagal menjalankan ${cmd.program}: ${run.spawnError} (sudah terinstall dan ada di PATH?)`,
       })
     }
+    if (run.aborted) {
+      return jsonResult({ ok: false, apk: "", errors: [], error: "build APK dibatalkan" })
+    }
     if (run.code !== 0) {
       const errors = parseErrors(run.output, root, 20)
       if (errors.length) store.add(errors)
@@ -396,7 +517,7 @@ function buildTools(state: State) {
           : `build APK gagal (exit ${run.code})`,
       })
     }
-    const apk = findApk(root, type)
+    const apk = findApk(root, type, cmd)
     if (!apk) {
       return jsonResult({
         ok: false,
@@ -438,20 +559,22 @@ function buildTools(state: State) {
     }
     if (!result.checked) {
       return jsonResult({
-        ok: true,
+        ok: false,
         valid: false,
+        checked: false,
+        errors: [],
         error: "syntax file ini tidak bisa diperiksa di lingkungan ini (parser tidak tersedia) — valid tidak diklaim",
       }, { via: result.via })
     }
     if (!result.valid) {
       store.add(result.errors, [resolved.rel])
       return jsonResult(
-        { ok: true, valid: false, errors: result.errors },
+        { ok: true, valid: false, checked: true, errors: result.errors },
         { via: result.via },
       )
     }
     store.clearFile(resolved.rel)
-    return jsonResult({ ok: true, valid: true }, { via: result.via })
+    return jsonResult({ ok: true, valid: true, checked: true }, { via: result.via })
   }
 
   const cleanTool = async (input: any) => {
@@ -459,7 +582,6 @@ function buildTools(state: State) {
     // Cache preview tidak bisa dibersihkan dengan aman selagi dev server
     // hasil start plugin masih berjalan — matikan dulu (process-group).
     stopPreview(state.preview)
-    state.preview = { output: "" }
 
     const { removed, failures } = cleanProject(root)
 
@@ -481,11 +603,13 @@ function buildTools(state: State) {
   }
 
   async function auditRouteTarget(routeInput: unknown, signal?: AbortSignal): Promise<{ url: string } | { error: string }> {
-    const n = normalizeRoute(routeInput)
+    const effective = typeof routeInput === "string" && routeInput.trim() ? routeInput : state.route
+    if (!effective) return { error: "route tidak diberikan dan belum ada route tersimpan dari builder_set_route" }
+    const n = normalizeRoute(effective)
     if (!n.ok) return { error: n.error ?? "route tidak valid" }
     const up = await ensureUp(state, undefined, signal)
     if (!up.running) return { error: up.error ?? "preview tidak jalan — panggil builder_preview dulu" }
-    return { url: joinRoute(up.url, n.route) }
+    return { url: resolveTargetUrl(state, { route: n.route }, up.url) ?? up.url }
   }
 
   const domAudit = (kind: AuditKind) => async (input: any, ctx: any) => {
@@ -503,8 +627,15 @@ function buildTools(state: State) {
       signal: ctx?.signal,
     })
     if (!r.ok) return fail(r.error)
-    if (kind === "contrast") return jsonResult({ ok: true, score: r.score ?? 100, issues: r.issues }, { url: target.url })
-    return jsonResult({ ok: true, issues: r.issues }, { url: target.url })
+    if (kind === "contrast") {
+      const output: Record<string, unknown> = { ok: true, score: r.score as number, issues: r.issues, total: r.total }
+      if (r.truncated) output.truncated = true
+      return jsonResult(output, { url: target.url })
+    }
+    const output: Record<string, unknown> = { ok: true, issues: r.issues }
+    if (r.total !== undefined) output.total_issues = r.total
+    if (r.truncated) output.truncated = true
+    return jsonResult(output, { url: target.url })
   }
 
   const auditPerformance = async (input: any, ctx: any) => {
@@ -520,46 +651,140 @@ function buildTools(state: State) {
         error: up.error ?? "preview tidak jalan — panggil builder_preview dulu",
       })
     }
-    const url = state.route ? joinRoute(up.url, state.route) : up.url
+    const url = resolveTargetUrl(state, {}, up.url) ?? up.url
     const started = performance.now()
-    const got = await fetchText(url, Math.min(options.screenshotTimeoutMs, 30000))
+    const got = await fetchText(url, Math.min(options.screenshotTimeoutMs, 30000), ctx?.signal)
     const loadMs = Math.round(performance.now() - started)
     if (!got) {
       return jsonResult({ ok: false, bundle_kb: bundleKb, load_ms: loadMs, error: `gagal memuat ${url}` })
     }
+    if (got.status >= 400) {
+      return jsonResult({ ok: false, bundle_kb: bundleKb, load_ms: loadMs, error: `preview membalas HTTP ${got.status} untuk ${url}` })
+    }
     return jsonResult({ ok: true, bundle_kb: bundleKb, load_ms: loadMs }, { url, dir: `${outDir}/` })
   }
 
-  const auditApk = async (input: any) => {
-    const inputPath = typeof input?.apk_path === "string" ? input.apk_path : ""
-    if (!inputPath) return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: "apk_path harus string tidak kosong" })
+  type ApkPathCheck =
+    | { ok: true; resolved: { abs: string; rel: string }; size: number; mb: number }
+    | { ok: false; apk_mb: number; error: string }
+
+  function validateApkPath(inputPath: string): ApkPathCheck {
+    if (!inputPath) return { ok: false, apk_mb: 0, error: "apk_path harus string tidak kosong" }
     const resolved = resolveInsideProject(root, inputPath)
-    if (!resolved.ok) return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: resolved.error })
+    if (!resolved.ok) return { ok: false, apk_mb: 0, error: resolved.error }
     if (!resolved.rel.toLowerCase().endsWith(".apk")) {
-      return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: `bukan file .apk: ${resolved.rel}` })
+      return { ok: false, apk_mb: 0, error: `bukan file .apk: ${resolved.rel}` }
     }
-    let size = 0
+    let size: number
     try {
-      size = fs.statSync(resolved.abs).size
+      const stat = fs.statSync(resolved.abs)
+      if (!stat.isFile()) return { ok: false, apk_mb: 0, error: `bukan file: ${resolved.rel}` }
+      size = stat.size
     } catch {
-      return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: `file tidak ditemukan: ${resolved.rel}` })
+      return { ok: false, apk_mb: 0, error: `file tidak ditemukan: ${resolved.rel}` }
     }
     const mb = Math.round((size / (1024 * 1024)) * 100) / 100
+    let fd: number | undefined
     try {
-      const fd = fs.openSync(resolved.abs, "r")
+      fd = fs.openSync(resolved.abs, "r")
       const head = Buffer.alloc(4)
       fs.readSync(fd, head, 0, 4, 0)
-      fs.closeSync(fd)
-      if (head.readUInt32LE(0) !== 0x04034b50 && head.readUInt32LE(0) !== 0x06054b50) {
-        return jsonResult({ ok: false, apk_mb: mb, permissions: [], error: "file bukan APK/ZIP yang valid (signature ZIP tidak ditemukan)" })
+      if (head.readUInt32LE(0) !== 0x04034b50) {
+        return { ok: false, apk_mb: mb, error: "file bukan APK/ZIP yang valid (signature lokal ZIP tidak ditemukan)" }
       }
     } catch (err) {
-      return jsonResult({ ok: false, apk_mb: mb, permissions: [], error: `gagal membaca APK: ${(err as Error).message}` })
+      return { ok: false, apk_mb: mb, error: `gagal membaca APK: ${(err as Error).message}` }
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {}
+      }
     }
-    const info = await inspectApk(resolved.abs)
+    return { ok: true, resolved, size, mb }
+  }
+
+  const auditApk = async (input: any, ctx: any) => {
+    const inputPath = typeof input?.apk_path === "string" ? input.apk_path : ""
+    const checked = validateApkPath(inputPath)
+    if (!checked.ok) return jsonResult({ ok: false, apk_mb: checked.apk_mb, permissions: [], error: checked.error })
+    const info = await inspectApk(checked.resolved.abs, { signal: ctx?.signal, sizeBytes: checked.size })
+    if (!info.manifestRead) {
+      return jsonResult({
+        ok: false,
+        apk_mb: info.apkMb,
+        permissions: [],
+        error: "AndroidManifest tidak terbaca (permission/SDK tidak diketahui)",
+      })
+    }
     const output: Record<string, unknown> = { ok: true, apk_mb: info.apkMb, permissions: info.permissions }
     if (info.sdk) output.sdk = info.sdk
-    return jsonResult(output, { path: resolved.rel })
+    return jsonResult(output, { path: checked.resolved.rel })
+  }
+
+  const auditSecrets = async (input: any) => {
+    const dir = typeof input?.dir === "string" ? input.dir : undefined
+    const r = scanSecrets(root, dir)
+    if (r.error) return jsonResult({ ok: false, issues: [], error: r.error })
+    const output: Record<string, unknown> = { ok: true, issues: r.issues }
+    if (r.truncated) output.truncated = true
+    return jsonResult(output)
+  }
+
+  const auditDeps = async (input: any, ctx: any) => {
+    void input
+    const r = await auditDependencies(root, ctx?.signal)
+    const output: Record<string, unknown> = { ok: r.ok, issues: r.issues }
+    if (r.error) output.error = r.error
+    return jsonResult(output)
+  }
+
+  const auditWebSecurity = async (input: any, ctx: any) => {
+    const dir = typeof input?.dir === "string" && input.dir.trim() ? input.dir : undefined
+    const routeRaw = typeof input?.route === "string" && input.route.trim() ? input.route : undefined
+    const seen = new Set<string>()
+    const issues: { type: string; file: string; line: number; severity: string }[] = []
+    const merge = (list: typeof issues) => {
+      for (const i of list) {
+        const key = `${i.file}:${i.line}:${i.type}`
+        if (seen.has(key) || issues.length >= 50) continue
+        seen.add(key)
+        issues.push(i)
+      }
+    }
+
+    if (dir !== undefined || (!routeRaw && !state.route)) {
+      const scanned = scanWebSecurityStatic(root, dir)
+      if (scanned.error) return jsonResult({ ok: false, issues: [], error: scanned.error })
+      merge(scanned.issues)
+    }
+
+    if (routeRaw || (!dir && state.route)) {
+      const target = await auditRouteTarget(routeRaw, ctx?.signal)
+      if ("error" in target) return jsonResult({ ok: false, issues, error: target.error })
+      const remote = await auditWebRemote(target.url, routeRaw ?? state.route ?? "/", ctx?.signal)
+      merge(remote.issues as typeof issues)
+      if (remote.error) return jsonResult({ ok: false, issues, error: remote.error })
+    }
+    return jsonResult({ ok: true, issues })
+  }
+
+  const auditApkSecurity = async (input: any) => {
+    const inputPath = typeof input?.apk_path === "string" ? input.apk_path : ""
+    const checked = validateApkPath(inputPath)
+    if (!checked.ok) return jsonResult({ ok: false, permissions: [], issues: [], error: checked.error })
+    const sec = inspectApkSecurity(checked.resolved.abs)
+    if (!sec.manifestRead) {
+      return jsonResult({
+        ok: false,
+        permissions: [],
+        issues: [],
+        error: "AndroidManifest tidak terbaca (audit keamanan tidak bisa dijalankan)",
+      })
+    }
+    const output: Record<string, unknown> = { ok: true, permissions: sec.dangerousPermissions, issues: sec.issues }
+    if (sec.sdk) output.sdk = sec.sdk
+    return jsonResult(output, { path: checked.resolved.rel })
   }
 
   return {
@@ -569,6 +794,7 @@ function buildTools(state: State) {
     auditContrast: domAudit("contrast"),
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
+    auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
   }
 }
 
@@ -585,8 +811,11 @@ export default Plugin.define({
       preview: { output: "" },
     }
 
+    if (!options.enabled) {
+      console.log("[builder] nonaktif")
+      return
+    }
     console.log(`[builder] aktif (root=${state.root}, autoStart=${options.autoStart})`)
-    if (!options.enabled) return
 
     const tools = buildTools(state)
 
@@ -594,7 +823,7 @@ export default Plugin.define({
       editor.namespace({
         name: "builder",
         description:
-          "Builder tools for UI files: validated write, painter/SVG check, preview, route/theme state, screenshot, filtered errors, listings, web/APK builds, UI audits",
+          "Builder tools for UI files: validated write, painter/SVG check, preview, route/theme state, screenshot, filtered errors, listings, web/APK builds, UI + security audits",
       })
       editor.add({
         name: "write_file",
@@ -723,7 +952,7 @@ export default Plugin.define({
         input: {
           type: "object",
           properties: {
-            theme: { type: "string", enum: ["light", "dark"], description: '"light" or "dark"' },
+            theme: { type: "string", enum: ["light", "dark", "auto"], description: '"light", "dark", or "auto" to unset the stored theme' },
           },
           required: ["theme"],
           additionalProperties: false,
@@ -831,6 +1060,7 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             valid: { type: "boolean" },
+            checked: { type: "boolean" },
             errors: { type: "array", items: errorItemSchema },
             error: { type: "string" },
           },
@@ -864,8 +1094,9 @@ export default Plugin.define({
           "Audit a preview page for layout problems: horizontal overflow, clipped text, and overlapping elements. Requires a running preview and a browser.",
         input: {
           type: "object",
-          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
-          required: ["route"],
+          properties: {
+            route: { type: "string", description: "In-app route to audit, e.g. /detail (default: route set by builder_set_route)" },
+          },
           additionalProperties: false,
         },
         output: {
@@ -873,6 +1104,8 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             issues: { type: "array", items: auditIssueSchema },
+            total_issues: { type: "number" },
+            truncated: { type: "boolean" },
             error: { type: "string" },
           },
           required: ["ok", "issues"],
@@ -887,8 +1120,9 @@ export default Plugin.define({
           "Audit text contrast ratios against WCAG thresholds (4.5:1 normal, 3:1 large text). Returns a 0-100 pass score plus issues. Requires a running preview and a browser.",
         input: {
           type: "object",
-          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
-          required: ["route"],
+          properties: {
+            route: { type: "string", description: "In-app route to audit, e.g. /detail (default: route set by builder_set_route)" },
+          },
           additionalProperties: false,
         },
         output: {
@@ -897,6 +1131,8 @@ export default Plugin.define({
             ok: { type: "boolean" },
             score: { type: "number" },
             issues: { type: "array", items: auditIssueSchema },
+            total: { type: "number" },
+            truncated: { type: "boolean" },
             error: { type: "string" },
           },
           required: ["ok", "score", "issues"],
@@ -911,8 +1147,9 @@ export default Plugin.define({
           "Audit a preview page for tap targets under 44px, text under 12px, and images missing alt text. Requires a running preview and a browser.",
         input: {
           type: "object",
-          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
-          required: ["route"],
+          properties: {
+            route: { type: "string", description: "In-app route to audit, e.g. /detail (default: route set by builder_set_route)" },
+          },
           additionalProperties: false,
         },
         output: {
@@ -920,6 +1157,8 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             issues: { type: "array", items: auditIssueSchema },
+            total_issues: { type: "number" },
+            truncated: { type: "boolean" },
             error: { type: "string" },
           },
           required: ["ok", "issues"],
@@ -976,6 +1215,102 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.auditApk,
+      })
+      editor.add({
+        name: "audit_secrets",
+        description:
+          "Scan project files for hardcoded secrets (API keys, tokens, passwords, private keys, credential URLs). Issues carry only file/line/type — never the secret value.",
+        input: {
+          type: "object",
+          properties: { dir: { type: "string", description: "Optional sub-directory to scan (default: project root)" } },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: secretIssueSchema },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditSecrets,
+      })
+      editor.add({
+        name: "audit_deps",
+        description:
+          "Audit dependencies for known vulnerabilities and outdated versions: web via npm/pnpm audit+outdated, Go via go list -m -u and govulncheck when available.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: depIssueSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditDeps,
+      })
+      editor.add({
+        name: "audit_web_security",
+        description:
+          "Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, route for the running preview, or both.",
+        input: {
+          type: "object",
+          properties: {
+            route: { type: "string", description: "In-app route on the running preview to fetch (CSP + loaded scripts)" },
+            dir: { type: "string", description: "Sub-directory to statically scan (default: whole project when no route)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: webSecurityIssueSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditWebSecurity,
+      })
+      editor.add({
+        name: "audit_apk_security",
+        description:
+          "Security-audit an APK manifest: dangerous permissions, exported components, cleartext traffic, and debuggable flag. permissions lists only the dangerous ones found.",
+        input: {
+          type: "object",
+          properties: { apk_path: { type: "string", description: "APK path inside the project" } },
+          required: ["apk_path"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            permissions: { type: "array", items: { type: "string" } },
+            issues: { type: "array", items: apkSecurityIssueSchema },
+            sdk: {
+              type: "object",
+              properties: { min: { type: "number" }, target: { type: "number" } },
+              required: [],
+              additionalProperties: false,
+            },
+            error: { type: "string" },
+          },
+          required: ["ok", "permissions", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditApkSecurity,
       })
     })
 

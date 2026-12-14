@@ -21,6 +21,11 @@ src/
   audit.ts       Script audit DOM (layout/kontras/aksesibilitas) + rasio kontras
   cdp.ts         Launcher Chrome headless + klien DevTools Protocol minimal
   apk.ts         Inspeksi APK: ZIP, parser AXML, dan jalur aapt2/aapt
+  security.ts    Walker file bersama + scanner secrets & keamanan web
+  deps.ts        Audit dependensi web (npm/pnpm) & Go
+  process.ts     Kill process-group bersama (preview/build/CDP)
+  http.ts        Fetch dengan timeout & sinyal bersama
+  viteconfig.ts  Daftar nama file config Vite
 test/
   builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
 ```
@@ -226,6 +231,41 @@ dan `uses-sdk` (min/target). Parser murni inilah yang membuat audit
 tetap berfungsi tanpa Android SDK; hasil `aapt2` bila ada digabung
 (union permission, SDK dari sumber pertama yang terbaca). ZIP64 dan
 manifest terenkripsi tidak didukung.
+
+### Audit keamanan (secrets / deps / web / apk_security)
+
+`security.ts` memakai satu walker (`walkScanFiles`: direktori berat +
+dot-dir dilewati, symlink tidak diikuti, lockfile dan biner dilewati)
+untuk dua scanner baris-per-baris. `scanSecrets` mencocokkan pola
+berformat-kuat (kunci privat, AKIA, token GitHub/OpenAI/Google/Slack,
+JWT, URL berkredensial) dan assignment generik ber-quote (placeholder
+dan referensi env dikecualikan; nilai tak ber-quote hanya di `.env*`
+atau token panjang huruf+angka). Balasan hanya `{file,line,type}`.
+`scanWebSecurityStatic` memakai daftar pola eval/XSS/http yang sama
+dengan varian remote-nya; `auditWebRemote` mengambil halaman preview,
+memeriksa CSP dari header/meta, dan memindai script se-origin yang
+dimuatnya. `deps.ts` menjalankan `npm/pnpm audit+outdated` dan
+`go list -m -u` (+ `govulncheck` bila ada) lewat `runCommand` ber-
+`maxOutputChars` besar, lalu mem-parse JSON-nya menjadi satu daftar
+`{package,version,severity}` yang digabung per paket (CVE menang atas
+outdated). `inspectApkSecurity` di `apk.ts` memperluas parser AXML
+yang sama: atribut application (`usesCleartextTraffic`, `debuggable`,
+`networkSecurityConfig` — XML config-nya ikut dipindai dari ZIP),
+komponen exported (eksplisit dan implisit via intent-filter), dan
+filter permission berbahaya.
+
+Catatan audit menyeluruh (perbaikan dari tiga audit kode terpisah
+atas seluruh plugin): path-guard kini fail-closed terhadap symlink
+di komponen yang belum ada; screenshot tidak lagi menerima PNG basi
+dan dijalankan berurutan pada satu file output; `runCommand`
+menyelesaikan proses dari `exit` si pemimpin (bukan `close`) dengan
+eskalasi TERM→KILL yang menunggu kematian; `findApk` mencari di
+layout Gradle standar `android/app/build/...` dan memilih varian dari
+segmen path; kontras dikompositkan secara source-over (alpha);
+script audit DOM melaporkan total/truncated dan melewatkan overlay
+yang disengaja; `builder_clean` menolak target denylist (mis.
+`outDir:"src"`) sebagai failure eksplisit; CDP menangani spawn-error
+browser, satu deadline total, error navigasi, dan abort yang bersih.
 
 ## Parser error (errors.ts)
 
