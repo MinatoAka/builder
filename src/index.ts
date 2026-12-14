@@ -7,7 +7,9 @@ import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.
 import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
-import { detectApkCommand, detectWebOutDir, findApk, runCommand, type ApkType } from "./build.ts"
+import { detectApkCommand, detectWebOutDir, directorySizeBytes, findApk, runCommand, type ApkType } from "./build.ts"
+import { runDomAudit, type AuditKind } from "./audit.ts"
+import { inspectApk } from "./apk.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { takeScreenshot } from "./screenshot.ts"
@@ -152,6 +154,17 @@ function joinRoute(base: string, route: string): string {
   const origin = new URL(base)
   const clean = "/" + route.replace(/^\/+/, "")
   return origin.origin + clean
+}
+
+const auditIssueSchema = {
+  type: "object",
+  properties: {
+    type: { type: "string" },
+    selector: { type: "string" },
+    message: { type: "string" },
+  },
+  required: ["type", "message"],
+  additionalProperties: true,
 }
 
 const errorItemSchema = {
@@ -467,7 +480,96 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, removed })
   }
 
-  return { writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk, checkPainter: checkPainterTool, clean: cleanTool }
+  async function auditRouteTarget(routeInput: unknown, signal?: AbortSignal): Promise<{ url: string } | { error: string }> {
+    const n = normalizeRoute(routeInput)
+    if (!n.ok) return { error: n.error ?? "route tidak valid" }
+    const up = await ensureUp(state, undefined, signal)
+    if (!up.running) return { error: up.error ?? "preview tidak jalan — panggil builder_preview dulu" }
+    return { url: joinRoute(up.url, n.route) }
+  }
+
+  const domAudit = (kind: AuditKind) => async (input: any, ctx: any) => {
+    const fail = (error: string) =>
+      jsonResult(kind === "contrast" ? { ok: false, score: 0, issues: [], error } : { ok: false, issues: [], error })
+    const target = await auditRouteTarget(input?.route, ctx?.signal)
+    if ("error" in target) return fail(target.error)
+    const r = await runDomAudit(kind, {
+      url: target.url,
+      width: options.screenshotWidth,
+      height: options.screenshotHeight,
+      colorScheme: state.theme,
+      timeoutMs: options.screenshotTimeoutMs,
+      browserPath: options.browserPath,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return fail(r.error)
+    if (kind === "contrast") return jsonResult({ ok: true, score: r.score ?? 100, issues: r.issues }, { url: target.url })
+    return jsonResult({ ok: true, issues: r.issues }, { url: target.url })
+  }
+
+  const auditPerformance = async (input: any, ctx: any) => {
+    void input
+    const outDir = detectWebOutDir(root)
+    const bundleKb = Math.round((directorySizeBytes(root, outDir) / 1024) * 10) / 10
+    const up = await ensureUp(state, undefined, ctx?.signal)
+    if (!up.running) {
+      return jsonResult({
+        ok: false,
+        bundle_kb: bundleKb,
+        load_ms: 0,
+        error: up.error ?? "preview tidak jalan — panggil builder_preview dulu",
+      })
+    }
+    const url = state.route ? joinRoute(up.url, state.route) : up.url
+    const started = performance.now()
+    const got = await fetchText(url, Math.min(options.screenshotTimeoutMs, 30000))
+    const loadMs = Math.round(performance.now() - started)
+    if (!got) {
+      return jsonResult({ ok: false, bundle_kb: bundleKb, load_ms: loadMs, error: `gagal memuat ${url}` })
+    }
+    return jsonResult({ ok: true, bundle_kb: bundleKb, load_ms: loadMs }, { url, dir: `${outDir}/` })
+  }
+
+  const auditApk = async (input: any) => {
+    const inputPath = typeof input?.apk_path === "string" ? input.apk_path : ""
+    if (!inputPath) return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: "apk_path harus string tidak kosong" })
+    const resolved = resolveInsideProject(root, inputPath)
+    if (!resolved.ok) return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: resolved.error })
+    if (!resolved.rel.toLowerCase().endsWith(".apk")) {
+      return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: `bukan file .apk: ${resolved.rel}` })
+    }
+    let size = 0
+    try {
+      size = fs.statSync(resolved.abs).size
+    } catch {
+      return jsonResult({ ok: false, apk_mb: 0, permissions: [], error: `file tidak ditemukan: ${resolved.rel}` })
+    }
+    const mb = Math.round((size / (1024 * 1024)) * 100) / 100
+    try {
+      const fd = fs.openSync(resolved.abs, "r")
+      const head = Buffer.alloc(4)
+      fs.readSync(fd, head, 0, 4, 0)
+      fs.closeSync(fd)
+      if (head.readUInt32LE(0) !== 0x04034b50 && head.readUInt32LE(0) !== 0x06054b50) {
+        return jsonResult({ ok: false, apk_mb: mb, permissions: [], error: "file bukan APK/ZIP yang valid (signature ZIP tidak ditemukan)" })
+      }
+    } catch (err) {
+      return jsonResult({ ok: false, apk_mb: mb, permissions: [], error: `gagal membaca APK: ${(err as Error).message}` })
+    }
+    const info = await inspectApk(resolved.abs)
+    const output: Record<string, unknown> = { ok: true, apk_mb: info.apkMb, permissions: info.permissions }
+    if (info.sdk) output.sdk = info.sdk
+    return jsonResult(output, { path: resolved.rel })
+  }
+
+  return {
+    writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
+    checkPainter: checkPainterTool, clean: cleanTool,
+    auditLayout: domAudit("layout"),
+    auditContrast: domAudit("contrast"),
+    auditAccessibility: domAudit("accessibility"),
+    auditPerformance, auditApk,
+  }
 }
 
 export default Plugin.define({
@@ -492,7 +594,7 @@ export default Plugin.define({
       editor.namespace({
         name: "builder",
         description:
-          "Builder tools for UI files: validated write, painter/SVG check, preview check/start, route/theme state, screenshot, filtered errors, file listing, web/APK builds",
+          "Builder tools for UI files: validated write, painter/SVG check, preview, route/theme state, screenshot, filtered errors, listings, web/APK builds, UI audits",
       })
       editor.add({
         name: "write_file",
@@ -755,6 +857,125 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.clean,
+      })
+      editor.add({
+        name: "audit_layout",
+        description:
+          "Audit a preview page for layout problems: horizontal overflow, clipped text, and overlapping elements. Requires a running preview and a browser.",
+        input: {
+          type: "object",
+          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
+          required: ["route"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: auditIssueSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditLayout,
+      })
+      editor.add({
+        name: "audit_contrast",
+        description:
+          "Audit text contrast ratios against WCAG thresholds (4.5:1 normal, 3:1 large text). Returns a 0-100 pass score plus issues. Requires a running preview and a browser.",
+        input: {
+          type: "object",
+          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
+          required: ["route"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            score: { type: "number" },
+            issues: { type: "array", items: auditIssueSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "score", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditContrast,
+      })
+      editor.add({
+        name: "audit_accessibility",
+        description:
+          "Audit a preview page for tap targets under 44px, text under 12px, and images missing alt text. Requires a running preview and a browser.",
+        input: {
+          type: "object",
+          properties: { route: { type: "string", description: "In-app route to audit, e.g. /detail" } },
+          required: ["route"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: auditIssueSchema },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditAccessibility,
+      })
+      editor.add({
+        name: "audit_performance",
+        description:
+          "Report the web build output size in KB and the preview page load time in ms (current route if set by builder_set_route).",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            bundle_kb: { type: "number" },
+            load_ms: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok", "bundle_kb", "load_ms"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditPerformance,
+      })
+      editor.add({
+        name: "audit_apk",
+        description:
+          "Inspect an APK file: size in MB, granted permission names, and min/target SDK when readable (aapt2 if available, otherwise built-in AndroidManifest parser).",
+        input: {
+          type: "object",
+          properties: { apk_path: { type: "string", description: "APK path inside the project" } },
+          required: ["apk_path"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            apk_mb: { type: "number" },
+            permissions: { type: "array", items: { type: "string" } },
+            sdk: {
+              type: "object",
+              properties: { min: { type: "number" }, target: { type: "number" } },
+              required: [],
+              additionalProperties: false,
+            },
+            error: { type: "string" },
+          },
+          required: ["ok", "apk_mb", "permissions"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditApk,
       })
     })
 

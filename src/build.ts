@@ -166,6 +166,36 @@ export function detectWebOutDir(root: string): string {
   return "dist"
 }
 
+/** Total ukuran file di sebuah direktori (byte), tanpa mengikuti symlink. */
+export function directorySizeBytes(root: string, relDir: string): number {
+  const base = path.join(root, relDir)
+  if (!isDirectory(base)) return 0
+  let total = 0
+  let visited = 0
+  const walk = (dir: string): void => {
+    if (visited > 20000) return
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      visited++
+      const abs = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!e.isSymbolicLink()) walk(abs)
+      } else if (e.isFile()) {
+        try {
+          total += fs.statSync(abs).size
+        } catch {}
+      }
+    }
+  }
+  walk(base)
+  return total
+}
+
 export type ApkType = "debug" | "release"
 
 export interface ApkCommand {

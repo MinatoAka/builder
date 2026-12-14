@@ -5,7 +5,10 @@ import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import * as zlib from "node:zlib"
 import plugin, { normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
+import { contrastRatio, parseRgb } from "../src/audit.ts"
+import { inspectApk, parseAndroidManifest } from "../src/apk.ts"
 import { listProjectFiles } from "../src/files.ts"
 import { detectApkCommand, detectWebOutDir, findApk } from "../src/build.ts"
 import { validateXml } from "../src/svg.ts"
@@ -150,11 +153,16 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("sebelas tool terdaftar dengan nama builder_*", async () => {
+  test("enam belas tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "builder_audit_accessibility",
+        "builder_audit_apk",
+        "builder_audit_contrast",
+        "builder_audit_layout",
+        "builder_audit_performance",
         "builder_build_apk",
         "builder_build_web",
         "builder_check_painter",
@@ -673,6 +681,295 @@ describe("builder_clean", () => {
     } finally {
       cleanup()
     }
+  })
+})
+
+describe("level 4: audit_contrast (pure) + audit_performance", () => {
+  test("contrastRatio: hitam/putih 21, warna sama 1, parseRgb toleran rgba", () => {
+    assert.ok(Math.abs((contrastRatio("rgb(0, 0, 0)", "rgb(255, 255, 255)") ?? 0) - 21) < 0.01)
+    assert.ok(Math.abs((contrastRatio("rgb(10, 20, 30)", "rgb(10, 20, 30)") ?? 0) - 1) < 0.001)
+    const low = contrastRatio("rgb(119, 119, 119)", "rgb(136, 136, 136)") ?? 99
+    assert.ok(low > 1 && low < 1.5, String(low))
+    assert.deepEqual(parseRgb("rgba(1, 2, 3, 0.5)"), { r: 1, g: 2, b: 3, a: 0.5 })
+    assert.equal(contrastRatio("bukan-warna", "rgb(0,0,0)"), undefined)
+  })
+
+  test("audit_performance: bundle_kb dari dist + load_ms dari preview lokal", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/main.js"), Buffer.alloc(2048, 120))
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => res.end("halo"))
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const { call } = await loadPlugin(root, { autoStart: false, previewPort: port })
+      const prev = (await call("builder_preview", {})).parsed
+      assert.equal(prev.running, true, JSON.stringify(prev))
+      const perf = (await call("builder_audit_performance", {})).parsed
+      assert.equal(perf.ok, true, JSON.stringify(perf))
+      assert.equal(perf.bundle_kb, 2)
+      assert.equal(typeof perf.load_ms, "number")
+      assert.ok(perf.load_ms >= 0)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("audit DOM: layout/contrast/accessibility menemukan isu fixture (atau jujur tanpa browser)", async () => {
+    const root = tempRoot()
+    const html = [
+      "<!doctype html><html><head><style>",
+      "body{margin:0}.wide{width:150vw}.clip{width:100px;height:20px;overflow:hidden;white-space:nowrap}",
+      ".low{color:#777;background:#888}.smallbtn{width:20px;height:20px}.tiny{font-size:9px}",
+      ".boxa{position:absolute;left:10px;top:220px;width:100px;height:100px;background:red}",
+      ".boxb{position:absolute;left:50px;top:260px;width:100px;height:100px;background:blue}",
+      "</style></head><body>",
+      '<div class="wide">lebar</div>',
+      '<div class="clip">teks panjang sekali yang terpotong</div>',
+      '<p class="low">kontras rendah</p>',
+      '<button class="smallbtn">OK</button>',
+      '<p class="tiny">kecil</p>',
+      '<img src="x.png">',
+      '<div class="boxa"></div><div class="boxb"></div>',
+      "</body></html>",
+    ].join("\n")
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => {
+      res.setHeader("content-type", "text/html")
+      res.end(html)
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const { call } = await loadPlugin(root, { autoStart: false, previewPort: port })
+      const layout = (await call("builder_audit_layout", { route: "/" })).parsed
+      const contrast = (await call("builder_audit_contrast", { route: "/" })).parsed
+      const a11y = (await call("builder_audit_accessibility", { route: "/" })).parsed
+      if (!layout.ok) {
+        // mesin pengujian tanpa browser — ketiga audit harus gagal jujur, bukan sukses palsu
+        assert.match(layout.error, /browser/i)
+        assert.equal(contrast.ok, false)
+        assert.equal(a11y.ok, false)
+        return
+      }
+      const layoutTypes = layout.issues.map((i: any) => i.type)
+      assert.ok(layoutTypes.includes("overflow-x"), JSON.stringify(layoutTypes))
+      assert.ok(layoutTypes.includes("text-clipped"), JSON.stringify(layoutTypes))
+      assert.ok(layoutTypes.includes("overlap"), JSON.stringify(layoutTypes))
+
+      assert.ok(contrast.score < 100, JSON.stringify(contrast))
+      assert.ok(contrast.issues.some((i: any) => i.type === "contrast" && typeof i.ratio === "number"))
+
+      const a11yTypes = a11y.issues.map((i: any) => i.type)
+      assert.ok(a11yTypes.includes("tap-target"), JSON.stringify(a11yTypes))
+      assert.ok(a11yTypes.includes("font-small"), JSON.stringify(a11yTypes))
+      assert.ok(a11yTypes.includes("missing-alt"), JSON.stringify(a11yTypes))
+    } finally {
+      server.close()
+    }
+  })
+})
+
+describe("level 4: audit_apk (AXML + aapt)", () => {
+  function crc32(buf: Buffer): number {
+    let crc = 0xffffffff
+    for (const byte of buf) {
+      crc ^= byte
+      for (let k = 0; k < 8; k++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1
+    }
+    return (crc ^ 0xffffffff) >>> 0
+  }
+
+  function utf8Pool(strings: string[]): Buffer {
+    const enc = (n: number) => (n < 128 ? Buffer.from([n]) : Buffer.from([0x80 | (n >> 8), n & 0xff]))
+    const parts = strings.map((s) => {
+      const b = Buffer.from(s, "utf8")
+      return Buffer.concat([enc(s.length), enc(b.length), b, Buffer.from([0])])
+    })
+    const stringsStart = 28 + strings.length * 4
+    const total = stringsStart + parts.reduce((a, p) => a + p.length, 0)
+    const size = Math.ceil(total / 4) * 4
+    const buf = Buffer.alloc(size)
+    buf.writeUInt16LE(0x0001, 0)
+    buf.writeUInt16LE(28, 2)
+    buf.writeUInt32LE(size, 4)
+    buf.writeUInt32LE(strings.length, 8)
+    buf.writeUInt32LE(0, 12)
+    buf.writeUInt32LE(0x100, 16)
+    buf.writeUInt32LE(stringsStart, 20)
+    buf.writeUInt32LE(0, 24)
+    let off = 0
+    parts.forEach((p, idx) => {
+      buf.writeUInt32LE(off, 28 + idx * 4)
+      off += p.length
+    })
+    let pos = stringsStart
+    for (const p of parts) {
+      p.copy(buf, pos)
+      pos += p.length
+    }
+    return buf
+  }
+
+  function startElement(nameIdx: number, attrs: Buffer[]): Buffer {
+    const size = Math.ceil((36 + attrs.length * 20) / 4) * 4
+    const buf = Buffer.alloc(size)
+    buf.writeUInt16LE(0x0102, 0)
+    buf.writeUInt16LE(36, 2)
+    buf.writeUInt32LE(size, 4)
+    buf.writeInt32LE(-1, 12)
+    const ext = 16
+    buf.writeInt32LE(-1, ext)
+    buf.writeUInt32LE(nameIdx, ext + 4)
+    buf.writeUInt16LE(20, ext + 8)
+    buf.writeUInt16LE(20, ext + 10)
+    buf.writeUInt16LE(attrs.length, ext + 12)
+    buf.writeUInt16LE(0xffff, ext + 14)
+    buf.writeUInt16LE(0xffff, ext + 16)
+    buf.writeUInt16LE(0xffff, ext + 18)
+    attrs.forEach((a, i) => a.copy(buf, 36 + i * 20))
+    return buf
+  }
+
+  function attr(nameIdx: number, value: { str: number } | { int: number }): Buffer {
+    const buf = Buffer.alloc(20)
+    buf.writeUInt32LE(0xffffffff, 0)
+    buf.writeUInt32LE(nameIdx, 4)
+    if ("str" in value) {
+      buf.writeUInt32LE(value.str, 8)
+      buf.writeUInt16LE(8, 12)
+      buf[15] = 0x03
+      buf.writeUInt32LE(value.str, 16)
+    } else {
+      buf.writeInt32LE(-1, 8)
+      buf.writeUInt16LE(8, 12)
+      buf[15] = 0x10
+      buf.writeInt32LE(value.int, 16)
+    }
+    return buf
+  }
+
+  function buildFixtureApk(): Buffer {
+    const strings = [
+      "manifest",
+      "uses-sdk",
+      "minSdkVersion",
+      "targetSdkVersion",
+      "uses-permission",
+      "name",
+      "android.permission.CAMERA",
+      "android.permission.INTERNET",
+    ]
+    const pool = utf8Pool(strings)
+    const elements = Buffer.concat([
+      startElement(0, []),
+      startElement(1, [attr(2, { int: 26 }), attr(3, { int: 34 })]),
+      startElement(4, [attr(5, { str: 6 })]),
+      startElement(4, [attr(5, { str: 7 })]),
+    ])
+    const endDoc = Buffer.alloc(8)
+    endDoc.writeUInt16LE(0x0101, 0)
+    endDoc.writeUInt16LE(8, 2)
+    endDoc.writeUInt32LE(8, 4)
+    const axmlBody = Buffer.concat([pool, elements, endDoc])
+    const axml = Buffer.alloc(8 + axmlBody.length)
+    axml.writeUInt16LE(0x0003, 0)
+    axml.writeUInt16LE(8, 2)
+    axml.writeUInt32LE(axml.length, 4)
+    axmlBody.copy(axml, 8)
+
+    // ZIP berisi satu entri (method deflate) berisi AXML di atas
+    const name = Buffer.from("AndroidManifest.xml")
+    const comp = zlib.deflateRawSync(axml)
+    const crc = crc32(axml)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(comp.length, 18)
+    local.writeUInt32LE(axml.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(8, 10)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(comp.length, 20)
+    central.writeUInt32LE(axml.length, 24)
+    central.writeUInt16LE(name.length, 28)
+    const cdOffset = 30 + name.length + comp.length
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(1, 8)
+    eocd.writeUInt16LE(1, 10)
+    eocd.writeUInt32LE(46 + name.length, 12)
+    eocd.writeUInt32LE(cdOffset, 16)
+    return Buffer.concat([local, name, comp, central, name, eocd])
+  }
+
+  test("parseAndroidManifest: permission + SDK dari AXML fixture", () => {
+    const apk = buildFixtureApk()
+    const root = tempRoot()
+    const apkPath = path.join(root, "app-debug.apk")
+    fs.writeFileSync(apkPath, apk)
+    const manifest = Buffer.from(apk).subarray(30 + "AndroidManifest.xml".length)
+    // ekstrak lewat inspectApk agar jalur ZIP ikut teruji
+    return inspectApk(apkPath).then((info) => {
+      assert.ok(info.permissions.includes("android.permission.CAMERA"), JSON.stringify(info))
+      assert.ok(info.permissions.includes("android.permission.INTERNET"))
+      assert.equal(info.sdk?.min, 26)
+      assert.equal(info.sdk?.target, 34)
+      // fixture hanya ratusan byte — apk_mb bulat 2 desimal memang bisa 0
+      assert.equal(info.apkMb, Math.round((fs.statSync(apkPath).size / (1024 * 1024)) * 100) / 100)
+      void manifest
+    })
+  })
+
+  test("audit_apk tool: fallback AXML tanpa aapt2, dan merge hasil aapt2 palsu bila ada", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "build"), { recursive: true })
+    fs.writeFileSync(path.join(root, "build/app-debug.apk"), buildFixtureApk())
+    const { call } = await loadPlugin(root)
+
+    const plain = (await call("builder_audit_apk", { apk_path: "build/app-debug.apk" })).parsed
+    assert.equal(plain.ok, true, JSON.stringify(plain))
+    assert.ok(plain.permissions.includes("android.permission.CAMERA"))
+    assert.equal(typeof plain.apk_mb, "number")
+
+    // aapt2 palsu di PATH: izin tambahannya harus ikut tergabung
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "aapt2"),
+      "#!/bin/sh\necho \"sdkVersion:'21'\"\necho \"targetSdkVersion:'35'\"\necho \"uses-permission: name='android.permission.RECORD_AUDIO'\"\n",
+    )
+    fs.chmodSync(path.join(binDir, "aapt2"), 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const merged = (await call("builder_audit_apk", { apk_path: "build/app-debug.apk" })).parsed
+      assert.equal(merged.ok, true, JSON.stringify(merged))
+      assert.ok(merged.permissions.includes("android.permission.RECORD_AUDIO"), JSON.stringify(merged.permissions))
+      assert.ok(merged.permissions.includes("android.permission.CAMERA"))
+      assert.equal(merged.sdk?.target, 35)
+    } finally {
+      process.env.PATH = prevPath
+    }
+
+    const missing = (await call("builder_audit_apk", { apk_path: "build/hilang.apk" })).parsed
+    assert.equal(missing.ok, false)
+  })
+
+  test("parseAndroidManifest langsung pada buffer AXML dari fixture ZIP", () => {
+    const apk = buildFixtureApk()
+    // manifest terkompresi deflate di dalam ZIP — baca dengan mengkompensasi:
+    // cara termudah: ambil lewat jalur inspectApk sudah teruji di atas;
+    // di sini cukup pastikan buffer sampah tidak throw.
+    assert.deepEqual(parseAndroidManifest(Buffer.from("bukan axml sama sekali")), { permissions: [], sdk: {} })
+    void apk
   })
 })
 

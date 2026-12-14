@@ -28,6 +28,11 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
 | `builder_clean` | Bersihkan output dir web terdeteksi (`dist/` dst.), `node_modules/.vite`, dan cache preview/build lain. Source tidak disentuh. |
+| `builder_audit_layout` | Cek overflow horizontal, teks terpotong, dan elemen bertumpuk pada route (DOM via Chrome CDP). |
+| `builder_audit_contrast` | Cek kontras teks vs ambang WCAG (4.5:1 / 3:1 teks besar) → `{ok, score, issues}`. |
+| `builder_audit_performance` | Ukuran bundle output build (KB) + waktu load preview (ms). |
+| `builder_audit_accessibility` | Cek tap target <44px, font <12px, dan gambar tanpa `alt`. |
+| `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
 
 ## Struktur
 
@@ -36,7 +41,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 11 tool, hook shell
+│   ├── index.ts               Registrasi plugin, 16 tool, hook shell
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -46,8 +51,11 @@ builder/
 │   ├── build.ts               Eksekusi build web/APK + deteksi artefak
 │   ├── painter.ts             Dispatch cek painter: JS/TS atau SVG/XML
 │   ├── svg.ts                 Validator XML/SVG (tag, atribut, entitas, root)
-│   └── clean.ts               Penghapusan artefak/cache untuk builder_clean
-├── test/builder.test.ts       39 test (pure logic + wiring + auto-start/build asli)
+│   ├── clean.ts               Penghapusan artefak/cache untuk builder_clean
+│   ├── audit.ts               Script audit DOM (layout/kontras/aksesibilitas)
+│   ├── cdp.ts                 Klien Chrome DevTools minimal (launch + evaluate)
+│   └── apk.ts                 Inspeksi APK: ZIP + parser AXML + aapt2
+├── test/builder.test.ts       45 test (pure logic + wiring + preview/build/audit asli)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

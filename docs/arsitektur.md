@@ -18,6 +18,9 @@ src/
   painter.ts     Dispatch cek_painter: JS/TS (syntax.ts) atau SVG/XML (svg.ts)
   svg.ts         Validator XML/SVG: tag seimbang, atribut, entitas, root <svg>
   clean.ts       Target & penghapusan artefak/cache untuk builder_clean
+  audit.ts       Script audit DOM (layout/kontras/aksesibilitas) + rasio kontras
+  cdp.ts         Launcher Chrome headless + klien DevTools Protocol minimal
+  apk.ts         Inspeksi APK: ZIP, parser AXML, dan jalur aapt2/aapt
 test/
   builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
 ```
@@ -189,6 +192,40 @@ di dalam root, symlink hanya di-unlink (target luar proyek tidak
 disentuh), realpath induk harus di dalam root. Tool-nya menghentikan
 preview hasil start plugin dan me-reset `PreviewState` sebelum
 menghapus, dan ikut menghapus file screenshot temp terakhir.
+
+### Audit DOM (layout / contrast / accessibility) + performance
+
+`runDomAudit` (`src/audit.ts`) menjalankan satu script JS polos di
+halaman lewat `runInBrowser` (`src/cdp.ts`): spawn Chrome headless
+dengan `--remote-debugging-port` acak + profil temp sekali pakai,
+ambil target halaman dari `/json/list`, bicara CDP lewat WebSocket
+bawaan runtime (id → promise, event `Page.loadEventFired`), navigasi,
+lalu `Runtime.evaluate` script auditnya. Browser dan profil selalu
+dibersihkan di `finally`; tema tersimpan diteruskan sebagai emulasi
+CDP `prefers-color-scheme`. Script layout mendeteksi overflow
+viewport, teks terpotong (scroll size vs client size pada overflow
+non-visible), dan tumpang-tindih antarelemen tak berkerabat >25% area
+terkecil. Script kontras menghitung luminansi WCAG terhadap background
+efektif (elemen ber-`background-image` dilewati) dan skor = persentase
+teks lulus. Script aksesibilitas memeriksa tap target <44px (inline
+dilewati), font <12px, dan `img` tanpa atribut `alt`.
+
+`builder_audit_performance` tidak butuh browser: `bundle_kb` dari
+`directorySizeBytes` atas direktori output terdeteksi, `load_ms` dari
+fetch preview lokal yang diukur `performance.now()`.
+
+### builder_audit_apk
+
+`inspectApk` (`src/apk.ts`) menggabungkan dua sumber: (1) binary
+`aapt2`/`aapt` dari PATH atau `$ANDROID_HOME/build-tools` terbaru —
+`dump badging` diparse untuk permission + sdkVersion/targetSdkVersion;
+(2) parser bawaan: baca central directory ZIP dengan file handle,
+inflasi entri `AndroidManifest.xml` (`node:zlib`), parse binary XML —
+string pool UTF-8/UTF-16, lalu atribut start-element `uses-permission`
+dan `uses-sdk` (min/target). Parser murni inilah yang membuat audit
+tetap berfungsi tanpa Android SDK; hasil `aapt2` bila ada digabung
+(union permission, SDK dari sumber pertama yang terbaca). ZIP64 dan
+manifest terenkripsi tidak didukung.
 
 ## Parser error (errors.ts)
 

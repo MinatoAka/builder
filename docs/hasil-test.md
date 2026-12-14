@@ -217,6 +217,43 @@ Smoke test runtime (katalog Code Mode sesi ini langsung berubah):
 { "cleaned": { "ok": true, "removed": [] } }
 ```
 
+## Level 4: audit (layout, kontras, performance, aksesibilitas, APK)
+
+Test baru: 6 test — total menjadi **45 test, 13 suites, semua lulus**,
+typecheck bersih.
+
+Yang dicakup:
+
+- `contrastRatio` murni: hitam/putih tepat 21, warna sama tepat 1,
+  abu rendah di bawah 1.5, `parseRgb` toleran `rgba(.…, alpha)`.
+- `builder_audit_performance` end-to-end: bundle fixture tepat 2048 byte
+  terbaca `bundle_kb: 2`, `load_ms` terisi dari server HTTP lokal sungguhan.
+- Audit DOM (layout/kontras/aksesibilitas) dalam satu test: halaman
+  fixture berisi overflow, teks terpotong, dua kotak bertumpuk, teks
+  kontras rendah, tombol 20px, font 9px, dan `img` tanpa alt. Di mesin
+  **dengan browser**, ketiga audit harus menemukan isu-isu itu
+  (tipe `overflow-x`/`text-clipped`/`overlap`/`contrast`/`tap-target`/
+  `font-small`/`missing-alt`, skor kontras <100). Di mesin pengembangan
+  awal **tidak ada browser**, jadi yang teruji dan terkunci di sana
+  adalah jalur jujurnya: ketiga audit `ok:false` dengan error browser,
+  bukan isu karangan. Jalur sukses CDP-nya sendiri belum teruji
+  end-to-end di mesin tanpa browser.
+- `builder_audit_apk`: fixture APK biner dibangun test dari nol
+  (string pool UTF-8 AXML + manifest `uses-sdk`/`uses-permission` +
+  ZIP deflate dengan CRC32 benar). Parser terbaca menghasilkan
+  permission CAMERA+INTERNET dan SDK 26/34 lewat jalur ZIP→inflate→AXML.
+  Dengan `aapt2` palsu (script shell di PATH) yang mengeluarkan
+  `RECORD_AUDIO` + SDK 21/35, hasilnya tergabung: permission union,
+  SDK dari `aapt2` menang. APK hilang → `ok:false`.
+  Sesuai permintaan: bila `aapt2` tidak ada di mesin, parser AXML
+  bawaan inilah yang dipakai — audit APK tidak bergantung pada
+  install Android SDK.
+- Smoke test runtime sesi OpenCode (tanpa proyek web/Android di root):
+  kelima tool terdaftar (katalog berubah menjadi 16 tool builder);
+  layout/kontras/performance membalas `ok:false` berisi alasan preview
+  tidak bisa di-start (bukan isu palsu), audit_apk membalas
+  `file tidak ditemukan` untuk path yang memang tidak ada.
+
 ## Yang belum teruji end-to-end
 
 Jalur sukses `builder_screenshot` dengan browser sungguhan belum teruji di

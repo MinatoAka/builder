@@ -21,6 +21,11 @@ beserta contoh input/output nyata.
 | `builder_write_file` | Menulis file UI/painter dengan validasi path + syntax | `{path, content}` | `{ok, path}` / `{ok:false, path, errors}` |
 | `builder_check_painter` | Mengecek syntax file painter/SVG yang sudah ada di disk | `{path}` | `{ok, valid}` / `{ok, valid:false, errors}` |
 | `builder_clean` | Membersihkan dist + cache preview/build | `{}` | `{ok, removed:[...]}` |
+| `builder_audit_layout` | Overflow, teks terpotong, elemen bertumpuk (route) | `{route}` | `{ok, issues:[...]}` |
+| `builder_audit_contrast` | Kontras teks WCAG + skor kelulusan (route) | `{route}` | `{ok, score, issues:[...]}` |
+| `builder_audit_performance` | Ukuran bundle + waktu load preview | `{}` | `{ok, bundle_kb, load_ms}` |
+| `builder_audit_accessibility` | Tap target, ukuran font, alt text (route) | `{route}` | `{ok, issues:[...]}` |
+| `builder_audit_apk` | Ukuran, permission, SDK sebuah APK | `{apk_path}` | `{ok, apk_mb, permissions:[...], sdk?}` |
 | `builder_preview` | Mengecek preview jalan atau belum; menjalankan dev server bila mati | `{port?}` | `{ok, url, running, started?, error?}` |
 | `builder_screenshot` | Mengambil gambar preview yang sedang jalan | `{url?, route?}` | `{ok, file}` + gambar PNG |
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
@@ -445,6 +450,75 @@ seperti itu, restart servernya manual.
 
 ---
 
+## Level 4 — Audit
+
+Lima tool audit memakai preview yang sedang jalan (route diberikan
+langsung, atau route dari `builder_set_route` untuk performance) dan,
+kecuali `audit_apk`, browser sungguhan lewat Chrome DevTools Protocol.
+Tanpa browser/pratinjau yang hidup, balasannya `ok:false` + alasan —
+tidak pernah isu karangan.
+
+### `builder_audit_layout` `{route}` → `{ok, issues}`
+
+Mengevaluasi DOM route dan melaporkan (maks. 20):
+
+- `overflow-x` — halaman/element melebar keluar viewport.
+- `text-clipped` — teks langsung elemen dengan `overflow` non-visible
+  yang kontennya melebihi kotaknya.
+- `overlap` — dua elemen tak berkerabat (bukan induk-anak) yang
+  bertumpuk >25% dari elemen terkecil. Modal/overlay yang disengaja
+  bisa ikut terdeteksi — perlakukan sebagai petunjuk, bukan vonis.
+
+Item isu berbentuk `{type, selector, message, …}` dengan selector CSS
+pendek dari elemen terkait.
+
+### `builder_audit_contrast` `{route}` → `{ok, score, issues}`
+
+Untuk setiap elemen berteks langsung yang terlihat, warna teks
+dibandingkan dengan background efektif (menelusuri induk sampai warna
+tak transparan; elemen di atas `background-image` dilewati karena
+kontrasnya tak bisa dihitung dari computed style). Rasio dihitung
+dengan formula luminansi WCAG; syaratnya 4.5:1 (teks normal) atau 3:1
+(teks besar ≥24px, atau ≥18.66px tebal). `score` = persentase elemen
+berteks yang lulus (0–100). Tema tersimpan (`builder_set_theme`)
+diterapkan sebagai emulasi `prefers-color-scheme` di browser audit.
+
+### `builder_audit_accessibility` `{route}` → `{ok, issues}`
+
+Tiga pemeriksaan: tap target terlihat (`a[href]`, `button`, `input`,
+`select`, `textarea`, `[role=button/tab]`) berukuran di bawah 44px
+(`tap-target`, elemen inline dilewati), teks yang dihitung di bawah
+12px (`font-small`), dan `img` tanpa atribut `alt` sama sekali
+(`missing-alt`; `alt=""` untuk gambar dekoratif diterima).
+
+### `builder_audit_performance` `{}` → `{ok, bundle_kb, load_ms}`
+
+- `bundle_kb` — total ukuran file di direktori output web terdeteksi
+  (`dist/` dst.), satu desimal KB. Direktori belum ada → 0.
+- `load_ms` — waktu memuat preview (route tersimpan bila ada) dari
+  `builder_preview`/auto-start sampai body halaman selesai diterima,
+  diukur lokal. Ini bukan metrik jaringan produksi/lighthouse —
+  gunanya perbandingan sebelum/sesudah perubahan di mesin yang sama.
+
+### `builder_audit_apk` `{apk_path}` → `{ok, apk_mb, permissions, sdk?}`
+
+Memeriksa satu file `.apk` di dalam proyek:
+
+- `apk_mb` — ukuran file dalam MB (2 desimal).
+- `permissions` — nama permission dari manifest, terurut unik.
+- `sdk` — `{min, target}` bila terbaca.
+
+Sumber data digabung berurutan: output `aapt2`/`aapt dump badging`
+(dari PATH, atau dari folder `build-tools` pada
+`ANDROID_HOME`/`ANDROID_SDK_ROOT` bila diset) **dan** parser biner bawaan
+(`AndroidManifest.xml` di dalam ZIP: string pool UTF-8/UTF-16 + atribut
+`uses-permission`/`uses-sdk`). Jadi tanpa Android SDK sama sekali audit
+ini tetap jalan dari parser bawaan; dengan SDK, hasilnya
+`aapt2` ditambah parser (union). File bukan `.apk`, tidak ditemukan,
+di luar proyek, atau bukan ZIP valid → `ok:false` + alasan.
+
+---
+
 ## Workflow yang disarankan
 
 Loop kerja UI/painter yang hemat token:
@@ -454,9 +528,9 @@ Loop kerja UI/painter yang hemat token:
    Bila cache/dist terasa basi, `builder_clean` (sekali jalan) lalu preview segar.
 3. `builder_preview` — pastikan preview hidup (sekali per sesi biasanya cukup).
 4. `builder_set_route` — arahkan ke halaman yang mau dicek, mis. `/camp/1`; bila perlu bandingkan tema, `builder_set_theme` dengan `dark` lalu `light`.
-5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya.
+5. `builder_screenshot` — ambil gambar route+tema yang sudah diset; **lihat** hasilnya. Bila perlu angka, `builder_audit_layout`/`builder_audit_contrast`/`builder_audit_accessibility` untuk route yang sama, dan `builder_audit_performance` untuk ukuran+load.
 6. `builder_get_errors` — bila ada yang merah/gagal, ambil daftar error rapi.
-7. Bila hasil screenshot sudah benar: `builder_build_web` untuk membuktikan build production lolos (web), dan/atau `builder_build_apk` untuk APK-nya. Error build apa pun muncul terfilter di hasil tool ini dan di `builder_get_errors`.
+7. Bila hasil screenshot sudah benar: `builder_build_web` untuk membuktikan build production lolos (web), dan/atau `builder_build_apk` untuk APK-nya, lalu `builder_audit_apk` pada file hasil build. Error build apa pun muncul terfilter di hasil tool ini dan di `builder_get_errors`.
 8. Kembali ke langkah 2.
 
 Tidak perlu menebak port, perintah `vite`, nama file, URL halaman, tema,

@@ -113,6 +113,35 @@ persis `light`/`dark` huruf kecil.
 - Direktori di luar daftar target (mis. `build/` Android, `.dart_tool`)
   tidak disentuh tool ini.
 
+## Audit DOM: ok:false / score 0 / isu tidak masuk akal
+
+- **Browser tidak ditemukan** — audit layout/kontras/aksesibilitas
+  butuh Chrome/Chromium (screenshot tidak). Install browser atau set
+  `browserPath`/`BUILDER_BROWSER`; tiga audit ini lalu jalan. Audit
+  performance dan APK tidak butuh browser.
+- **Preview tidak jalan** — audit route memastikan preview hidup dulu
+  (auto-start bila opsi aktif). Di proyek tanpa script dev, jalankan
+  server sendiri lalu panggil auditnya (port dari `previewPort`).
+- **Score kontras 100 padahal teksnya terlihat pucat** — elemen di atas
+  `background-image`/gradasi dilewati karena rasionya tidak bisa
+  dihitung dari computed style; teks hasil gambar/canvas juga tidak
+  terdeteksi sebagai teks DOM.
+- **`overlap` untuk modal/overlay yang disengaja** — deteksi ini
+  geometris murni (dua elemen tak berkerabat bertumpuk >25%); perlakukan
+  sebagai petunjuk untuk dilihat di screenshot, bukan vonis bug.
+
+## builder_audit_apk: permission kosong / sdk tidak ada
+
+- File wajib `.apk` valid (signature ZIP) di dalam proyek — file lain
+  ditolak dengan alasan eksplisit.
+- Parser bawaan membaca `AndroidManifest.xml` biner standar; manifest
+  yang sangat tidak biasa (string pool terenkripsi, ZIP64) bisa gagal
+  sebagian. Bila Android SDK terinstall, hasil `aapt2 dump badging`
+  digabung sebagai sumber utama.
+- `permissions:[]` juga berarti APK-fixture/proyek memang tanpa
+  `uses-permission` — bukan otomatis tanda parser rusak. Bandingkan
+  dengan `aapt2 dump permissions` manual bila ragu.
+
 ## builder_preview: "tidak ada script dev/start/preview"
 
 `package.json` proyek tidak punya ketiga script itu, atau `package.json`
