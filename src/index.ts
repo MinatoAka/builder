@@ -94,6 +94,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_bench_compare",
   "builder_backtest_sweep",
   "builder_tui_matrix",
+  "builder_worktree",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -2346,6 +2347,72 @@ function buildTools(state: State) {
     })
   }
 
+  const worktreeTool = async (input: any, ctx: any) => {
+    const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const action = strIn(input?.action)
+    const gitRun = (cwd: string, args: string[]) =>
+      runCommand({ root: cwd, program: "git", args, timeoutMs: 120000, signal: ctx?.signal, maxOutputChars: 200000 })
+    const topRun = await gitRun(root, ["rev-parse", "--show-toplevel"])
+    const mainRoot = topRun.output.trim()
+    if (topRun.spawnError || topRun.code !== 0 || !mainRoot) {
+      return jsonResult({ ok: false, error: "root sesi bukan git repository — worktree butuh repo git" })
+    }
+    const parseList = (out: string): { path: string; head?: string; branch?: string; detached?: boolean }[] => {
+      const entries: { path: string; head?: string; branch?: string; detached?: boolean }[] = []
+      let cur: { path: string; head?: string; branch?: string; detached?: boolean } | undefined
+      for (const line of out.split("\n")) {
+        if (line.startsWith("worktree ")) {
+          cur = { path: line.slice("worktree ".length).trim() }
+          entries.push(cur)
+        } else if (cur && line.startsWith("HEAD ")) cur.head = line.slice(5).trim()
+        else if (cur && line.startsWith("branch ")) cur.branch = line.slice(7).trim()
+        else if (cur && line === "detached") cur.detached = true
+      }
+      return entries
+    }
+    if (action === "list") {
+      const r = await gitRun(mainRoot, ["worktree", "list", "--porcelain"])
+      if (r.spawnError || r.code !== 0) return jsonResult({ ok: false, error: `git worktree list gagal${r.spawnError ? ` (${r.spawnError})` : ""}` })
+      return jsonResult({ ok: true, main: mainRoot, worktrees: parseList(r.output) })
+    }
+    const name = strIn(input?.name)
+    if (!/^[a-z0-9][a-z0-9_-]{0,40}$/.test(name)) {
+      return jsonResult({ ok: false, error: "name wajib slug [a-z0-9][a-z0-9_-]{0,40} (mis. fix-sesi-1)" })
+    }
+    const target = path.join(path.dirname(mainRoot), `${path.basename(mainRoot)}-${name}`)
+    if (action === "create") {
+      const ref = strIn(input?.ref) || "HEAD"
+      if (ref.startsWith("-") || /\s/.test(ref) || ref.length > 200) {
+        return jsonResult({ ok: false, error: "ref tidak valid" })
+      }
+      if (fs.existsSync(target)) return jsonResult({ ok: false, error: `path sudah ada: ${target}` })
+      const r = await gitRun(mainRoot, ["worktree", "add", "--detach", target, ref])
+      if (r.spawnError || r.code !== 0) {
+        const tail = r.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 250)
+        return jsonResult({ ok: false, error: `git worktree add gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""}` })
+      }
+      return jsonResult({ ok: true, action: "create", name, path: target, ref, main: mainRoot })
+    }
+    if (action === "remove") {
+      const listRun = await gitRun(mainRoot, ["worktree", "list", "--porcelain"])
+      const registered = parseList(listRun.output).map((w) => w.path)
+      if (!registered.includes(target) && !registered.includes(path.resolve(target))) {
+        return jsonResult({ ok: false, error: `worktree tidak terdaftar: ${target} (pakai action list untuk melihat yang terdaftar)` })
+      }
+      const args = ["worktree", "remove", ...(input?.force === true ? ["--force"] : []), target]
+      const r = await gitRun(mainRoot, args)
+      if (r.spawnError || r.code !== 0) {
+        const tail = r.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 250)
+        return jsonResult({
+          ok: false,
+          error: `git worktree remove gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""} — bila worktree kotor, ulangi dengan force:true`,
+        })
+      }
+      return jsonResult({ ok: true, action: "remove", name, path: target, main: mainRoot })
+    }
+    return jsonResult({ ok: false, error: 'action harus "create", "list", atau "remove"' })
+  }
+
   return {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
@@ -2354,7 +2421,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool, worktree: worktreeTool,
   }
 }
 
@@ -3462,6 +3529,39 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiMatrix,
+      })
+      editor.add({
+        name: "worktree",
+        description:
+          "Manage git worktrees for isolated parallel work: create a detached worktree beside the main repo (sibling <repo>-<name>), list them, or remove one (registered check first; force only on request). Keeps parallel agents/subagents from editing the same working tree.",
+        input: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["create", "list", "remove"] },
+            name: { type: "string", description: "Worktree slug [a-z0-9][a-z0-9_-]{0,40}, e.g. fix-sesi-1 (create/remove)" },
+            ref: { type: "string", description: "Git ref to detach at (create, default HEAD)" },
+            force: { type: "boolean", description: "Allow removing a dirty worktree (remove only)" },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            action: { type: "string" },
+            name: { type: "string" },
+            path: { type: "string" },
+            ref: { type: "string" },
+            main: { type: "string" },
+            worktrees: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.worktree,
       })
     })
 

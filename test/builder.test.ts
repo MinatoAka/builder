@@ -292,7 +292,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh satu tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh dua tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -327,6 +327,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_render",
         "builder_tui_screenshot",
         "builder_tui_theme_audit",
+        "builder_worktree",
         "builder_write_file",
       ],
     )
@@ -2184,6 +2185,45 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
       // terdeteksi overflow, BUKAN error sesi hilang.
       assert.ok(parsed.rows[0].overflow_issues >= 1, JSON.stringify(parsed.rows[0]))
       assert.equal(parsed.rows[0].error, undefined)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("builder_worktree: create/list/remove worktree terisolasi di sebelah repo", async () => {
+    const parent = tempRoot()
+    const root = path.join(parent, "repo")
+    fs.mkdirSync(root, { recursive: true })
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "hello.txt"), "halo\n")
+    git("add", "-A")
+    git("commit", "-m", "awal")
+
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const created = await call("builder_worktree", { action: "create", name: "fix-sesi-1" })
+      assert.equal(created.parsed.ok, true, JSON.stringify(created.parsed))
+      const wtPath = created.parsed.path as string
+      assert.ok(fs.existsSync(path.join(wtPath, "hello.txt")))
+      assert.equal(fs.readFileSync(path.join(wtPath, "hello.txt"), "utf8"), "halo\n")
+
+      const listed = await call("builder_worktree", { action: "list" })
+      assert.equal(listed.parsed.ok, true)
+      assert.ok(listed.parsed.worktrees.some((w: any) => w.path === wtPath))
+
+      const bad = await call("builder_worktree", { action: "create", name: "../jahat" })
+      assert.equal(bad.parsed.ok, false)
+
+      const removed = await call("builder_worktree", { action: "remove", name: "fix-sesi-1" })
+      assert.equal(removed.parsed.ok, true, JSON.stringify(removed.parsed))
+      assert.ok(!fs.existsSync(wtPath))
+
+      const gone = await call("builder_worktree", { action: "remove", name: "fix-sesi-1" })
+      assert.equal(gone.parsed.ok, false)
+      assert.match(gone.parsed.error, /tidak terdaftar/)
     } finally {
       cleanup()
     }

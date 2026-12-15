@@ -754,6 +754,14 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   ringkasan pprof top-15 fungsi self/total CPU + memori dari run
   head. Worktree dibersihkan sesudahnya; klaim sebelum/sesudah
   digate angka alokasi.
+- **`builder_worktree`** `{action, name?, ref?, force?}` →
+  `{ok, action?, name?, path?, ref?, main?, worktrees?}` — isolasi
+  kerja paralel/subagen dalam git worktree terpisah di sebelah repo
+  utama (`<repo>-<name>`, detached di ref pilihan, default HEAD):
+  `create` membuat, `list` memetakan yang terdaftar, `remove`
+  menghapus yang terdaftar saja (`force: true` hanya untuk
+  worktree kotor, atas permintaan eksplisit). Agen paralel tidak
+  lagi berebut working tree yang sama.
 - **`builder_bench`** `{pattern?, pkg?, count?, timeoutMs?}` →
   `{ok, rows, summary}` — menjalankan `go test -bench` terdaftar
   dengan sampel minimal 5 run per benchmark, lalu mengagregasi per
