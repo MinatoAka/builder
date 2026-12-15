@@ -27,6 +27,8 @@ import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
 import { takeScreenshot } from "./screenshot.ts"
+import { runInBrowser } from "./cdp.ts"
+import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { listProjectFiles } from "./files.ts"
 import {
   ansiColorStats,
@@ -95,6 +97,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_backtest_sweep",
   "builder_tui_matrix",
   "builder_worktree",
+  "builder_webfetch",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -2430,6 +2433,135 @@ function buildTools(state: State) {
     return jsonResult({ ok: false, error: 'action harus "create", "list", atau "remove"' })
   }
 
+  const webfetchState = createFetchState()
+
+  const webfetchTool = async (input: any, ctx: any) => {
+    const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const url = strIn(input?.url)
+    if (!url) return jsonResult({ ok: false, error: "url wajib diisi (http/https)" })
+    if (input?.method !== undefined && String(input.method).toUpperCase() !== "GET") {
+      return jsonResult({ ok: false, error: "builder_webfetch hanya GET: POST tidak pernah di-retry (rawan duplikasi aksi)" })
+    }
+    const formatRaw = strIn(input?.format) || "markdown"
+    if (formatRaw !== "markdown" && formatRaw !== "text" && formatRaw !== "html") {
+      return jsonResult({ ok: false, error: 'format harus "markdown", "text", atau "html"' })
+    }
+    let headers: Record<string, string> | undefined
+    if (input?.headers !== undefined) {
+      if (!input.headers || typeof input.headers !== "object" || Array.isArray(input.headers)) {
+        return jsonResult({ ok: false, error: "headers harus objek {nama: nilai}" })
+      }
+      headers = {}
+      for (const [k, v] of Object.entries(input.headers as Record<string, unknown>)) {
+        if (typeof v !== "string" || /[\r\n]/.test(k) || /[\r\n]/.test(v) || k.length > 200 || v.length > 2000) {
+          return jsonResult({ ok: false, error: `header tidak valid: ${k}` })
+        }
+        headers[k] = v
+      }
+      if (Object.keys(headers).length > 50) return jsonResult({ ok: false, error: "headers maks. 50 entri" })
+    }
+    try {
+      const r = await optimizedFetch(webfetchState, {
+        url,
+        format: formatRaw,
+        timeoutMs: clampInt(input?.timeoutMs, 30000, 1000, 120000) ?? 30000,
+        attemptTimeoutMs: clampInt(input?.attemptTimeoutMs, 0, 0, 120000) ?? 0,
+        retries: clampInt(input?.retries, 2, 0, 5) ?? 2,
+        baseDelayMs: clampInt(input?.baseDelayMs, 500, 0, 10000) ?? 500,
+        minIntervalMs: clampInt(input?.minIntervalMs, 0, 0, 10000) ?? 0,
+        maxRedirects: clampInt(input?.maxRedirects, 5, 0, 10) ?? 5,
+        maxBytes: clampInt(input?.maxBytes, 200000, 1024, 2000000) ?? 200000,
+        userAgent: strIn(input?.userAgent) || undefined,
+        headers,
+        signal: ctx?.signal,
+      })
+      const challenged =
+        [403, 429, 503].includes(r.status) &&
+        /cloudflare|just a moment|challenges\.cloudflare|enable javascript and cookies|cf-chl/i.test(
+          `${r.headers.server ?? ""} ${r.text.slice(0, 4000)}`,
+        )
+      if (challenged && input?.browserFallback !== false) {
+        const browserExpr = `(async () => {
+          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+          const start = Date.now();
+          let title = document.title || "";
+          let text = document.body ? document.body.innerText : "";
+          while (Date.now() - start < 15000) {
+            title = document.title || "";
+            text = document.body ? document.body.innerText : "";
+            const head = (title + " " + text.slice(0, 2000));
+            const isChallenged = /just a moment|checking your browser|cloudflare/i.test(title) || /challenges\\.cloudflare\\.com|cf-chl|enable javascript and cookies/i.test(head);
+            if (!isChallenged && document.readyState === "complete") break;
+            await sleep(500);
+          }
+          return {
+            title: document.title || "",
+            url: location.href,
+            html: document.documentElement ? document.documentElement.outerHTML.slice(0, 200000) : "",
+            text: text,
+          };
+        })()`
+        const br = await runInBrowser({
+          url,
+          width: 1280,
+          height: 800,
+          timeoutMs: Math.max(30000, clampInt(input?.timeoutMs, 30000, 1000, 120000) ?? 30000),
+          browserPath: options.browserPath,
+          signal: ctx?.signal,
+          expression: browserExpr,
+        })
+        if (!br.ok) {
+          return jsonResult({
+            ok: false,
+            status: r.status,
+            url: r.url,
+            content_type: r.contentType,
+            headers: r.headers,
+            text: r.text,
+            truncated: r.truncated,
+            attempts: r.attempts,
+            redirects: r.redirects,
+            via: "direct",
+            error: `HTTP ${r.status} (fallback browser gagal: ${br.error})`,
+          })
+        }
+        const val = (br.value ?? {}) as { title?: string; url?: string; html?: string; text?: string }
+        const stillChallenged = /just a moment|checking your browser|cloudflare/i.test(val.title ?? "") || /challenges\.cloudflare\.com|cf-chl|enable javascript and cookies/i.test((val.text ?? "").slice(0, 2000))
+        const maxBytes = clampInt(input?.maxBytes, 200000, 1024, 2000000) ?? 200000
+        const fullText = formatRaw === "html" ? (val.html ?? "") : formatRaw === "text" ? (val.text ?? "") : htmlToMarkdown(val.html ?? val.text ?? "")
+        const text = fullText.length > maxBytes ? fullText.slice(0, maxBytes) : fullText
+        return jsonResult({
+          ok: !stillChallenged,
+          status: stillChallenged ? r.status : 200,
+          url: typeof val.url === "string" && val.url ? val.url : r.url,
+          content_type: "text/html; rendered by headless browser",
+          headers: r.headers,
+          text,
+          truncated: fullText.length > maxBytes,
+          attempts: r.attempts,
+          redirects: r.redirects,
+          via: "browser",
+          ...(stillChallenged ? { error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
+        })
+      }
+      return jsonResult({
+        ok: r.status >= 200 && r.status < 400,
+        status: r.status,
+        url: r.url,
+        content_type: r.contentType,
+        headers: r.headers,
+        text: r.text,
+        truncated: r.truncated,
+        attempts: r.attempts,
+        redirects: r.redirects,
+        via: "direct",
+        ...(r.status >= 400 ? { error: `HTTP ${r.status}` } : {}),
+      })
+    } catch (err) {
+      return jsonResult({ ok: false, error: (err as Error).message })
+    }
+  }
+
   return {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
@@ -2438,7 +2570,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool, worktree: worktreeTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool, worktree: worktreeTool, webfetch: webfetchTool,
   }
 }
 
@@ -3546,6 +3678,50 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiMatrix,
+      })
+      editor.add({
+        name: "webfetch",
+        description:
+          "Optimized URL fetch for model context with transport controls the built-in webfetch does not expose: retries with backoff on network errors/429/502/503/504, total + per-attempt timeouts, per-host rate limiting, per-session cookie jar, bounded redirects, and a byte cap with truncation flag. On a detected Cloudflare challenge it retries once via headless Chromium (waiting out the JS challenge) — set browserFallback:false to disable. Returns status, final URL, selected headers, and text (markdown/text/html) plus via:direct|browser. GET only; credentials in URL are rejected. No JavaScript is executed for direct fetches (scripts are stripped in conversion).",
+        input: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "http/https URL to fetch" },
+            format: { type: "string", enum: ["markdown", "text", "html"], description: "Output format (default markdown)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+            attemptTimeoutMs: { type: "integer", minimum: 0, maximum: 120000, description: "Per-attempt timeout (0 = follow total timeout)" },
+            retries: { type: "integer", minimum: 0, maximum: 5, description: "Extra attempts after the first (default 2)" },
+            baseDelayMs: { type: "integer", minimum: 0, maximum: 10000 },
+            minIntervalMs: { type: "integer", minimum: 0, maximum: 10000, description: "Minimum spacing between requests to the same origin" },
+            maxRedirects: { type: "integer", minimum: 0, maximum: 10 },
+            maxBytes: { type: "integer", minimum: 1024, maximum: 2000000 },
+            userAgent: { type: "string" },
+            headers: { type: "object", additionalProperties: { type: "string" } },
+            browserFallback: { type: "boolean", description: "On a detected Cloudflare challenge (403/429/503), retry once via headless Chromium and wait out the challenge (default true; needs a local browser)" },
+          },
+          required: ["url"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            status: { type: "number" },
+            url: { type: "string" },
+            content_type: { type: "string" },
+            headers: { type: "object", additionalProperties: true },
+            text: { type: "string" },
+            truncated: { type: "boolean" },
+            attempts: { type: "number" },
+            redirects: { type: "number" },
+            via: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.webfetch,
       })
       editor.add({
         name: "worktree",

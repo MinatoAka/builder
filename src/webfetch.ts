@@ -1,0 +1,327 @@
+import * as http from "node:http"
+import * as https from "node:https"
+
+// Webfetch teroptimasi: fetch URL untuk konteks model dengan fitur
+// transport yang tidak dibuka webfetch bawaan — retry+backoff,
+// timeout total & per-attempt, rate-limit per host, cookie jar
+// sesi, limit redirect, dan cap ukuran. Sengaja BUKAN browser:
+// request HTTP polos tanpa eksekusi JavaScript halaman, jadi ringan
+// dan aman sebagai data untuk AI (script dibuang saat konversi).
+// Catatan: DoH sengaja TIDAK didukung di sini (keputusan pemilik —
+// berat di TS/runtime plugin ini); resolusi DNS mengikuti sistem.
+
+export interface FetchState {
+  jar: Map<string, Map<string, string>>
+  lastByOrigin: Map<string, number>
+  chainByOrigin: Map<string, Promise<unknown>>
+}
+
+export function createFetchState(): FetchState {
+  return { jar: new Map(), lastByOrigin: new Map(), chainByOrigin: new Map() }
+}
+
+export interface WebfetchOptions {
+  url: string
+  /**
+   * Hanya GET. POST (dan method lain) ditolak mentah-mentah:
+   * retry pada request yang mengubah state bisa menggandakan aksi
+   * (mis. order trading) — aturan yang sama dengan myhttp
+   * (retry POST default mati di sana, di sini dilarang total).
+   */
+  method?: string
+  format?: "markdown" | "text" | "html"
+  timeoutMs?: number
+  attemptTimeoutMs?: number
+  retries?: number
+  baseDelayMs?: number
+  minIntervalMs?: number
+  maxRedirects?: number
+  maxBytes?: number
+  userAgent?: string
+  headers?: Record<string, string>
+  signal?: AbortSignal
+}
+
+export interface WebfetchResult {
+  status: number
+  url: string
+  headers: Record<string, string>
+  contentType: string
+  text: string
+  truncated: boolean
+  attempts: number
+  redirects: number
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504])
+
+function decodeBody(body: Buffer, contentType: string): string {
+  const m = contentType.match(/charset=([^;]+)/i)
+  const label = m?.[1]?.trim().replace(/["']/g, "")
+  try {
+    if (label) return new TextDecoder(label).decode(body)
+  } catch {}
+  return new TextDecoder("utf-8").decode(body)
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n) => String.fromCodePoint(parseInt(n, 16)))
+}
+
+/** Konversi HTML kasar ke markdown teks (bukan pengganti Readability penuh). */
+export function htmlToMarkdown(html: string): string {
+  let s = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, text) => {
+      const t = text.replace(/<[^>]+>/g, "").trim()
+      return t ? `[${t}](${href})` : href
+    })
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl, text) => `\n${"#".repeat(Number(lvl))} ${text.replace(/<[^>]+>/g, "").trim()}\n`)
+    .replace(/<strong\b[^>]*>([\s\S]*?)<\/strong>|<b\b[^>]*>([\s\S]*?)<\/b>/gi, (_m, a, b) => `**${a ?? b}**`)
+    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>|<i\b[^>]*>([\s\S]*?)<\/i>/gi, (_m, a, b) => `*${a ?? b}*`)
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, t) => `\`${String(t).replace(/<[^>]+>/g, "")}\``)
+    .replace(/<li\b[^>]*>/gi, "\n- ")
+    .replace(/<\/(p|div|section|article|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+  s = decodeEntities(s)
+  return s
+    .split("\n")
+    .map((l) => l.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
+interface RawResponse {
+  status: number
+  headers: http.IncomingHttpHeaders
+  body: Buffer
+  truncated: boolean
+}
+
+async function rawRequestOnce(
+  target: URL,
+  opts: {
+    attemptTimeoutMs: number
+    maxBytes: number
+    userAgent: string
+    extraHeaders: Record<string, string>
+    signal?: AbortSignal
+  },
+): Promise<RawResponse> {
+  const isHttps = target.protocol === "https:"
+  const headers: Record<string, string> = {
+    host: target.host,
+    "user-agent": opts.userAgent,
+    accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
+    "accept-encoding": "identity",
+    ...opts.extraHeaders,
+  }
+  const reqOpts: https.RequestOptions = {
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port ? Number(target.port) : isHttps ? 443 : 80,
+    path: `${target.pathname}${target.search}`,
+    method: "GET",
+    headers,
+    agent: false,
+    timeout: opts.attemptTimeoutMs,
+  }
+  return await new Promise<RawResponse>((resolve, reject) => {
+    let settled = false
+    const fail = (err: Error) => {
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+    }
+    const onAbort = () => {
+      try {
+        req.destroy(new Error("dibatalkan"))
+      } catch {}
+    }
+    const req = (isHttps ? https.request(reqOpts) : http.request(reqOpts)) as http.ClientRequest
+    if (opts.signal?.aborted) {
+      fail(new Error("dibatalkan"))
+      return
+    }
+    opts.signal?.addEventListener("abort", onAbort, { once: true })
+    req.setTimeout(opts.attemptTimeoutMs, () => req.destroy(new Error(`attempt timeout ${opts.attemptTimeoutMs}ms`)))
+    req.on("error", (err) => {
+      opts.signal?.removeEventListener("abort", onAbort)
+      fail(err as Error)
+    })
+    req.on("response", (res: http.IncomingMessage) => {
+      const chunks: Buffer[] = []
+      let total = 0
+      let truncated = false
+      res.on("data", (d: Buffer) => {
+        total += d.length
+        if (total > opts.maxBytes) {
+          truncated = true
+          const keep = d.subarray(0, Math.max(0, opts.maxBytes - (total - d.length)))
+          if (keep.length) chunks.push(keep)
+          req.destroy()
+          return
+        }
+        chunks.push(d)
+      })
+      const done = () => {
+        if (settled) return
+        settled = true
+        opts.signal?.removeEventListener("abort", onAbort)
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), truncated })
+      }
+      res.on("end", done)
+      res.on("close", done)
+      res.on("error", (err) => {
+        opts.signal?.removeEventListener("abort", onAbort)
+        fail(err as Error)
+      })
+    })
+    req.end()
+  })
+}
+
+async function withRateLimit<T>(state: FetchState, origin: string, minIntervalMs: number, fn: () => Promise<T>): Promise<T> {
+  const prev = state.chainByOrigin.get(origin) ?? Promise.resolve()
+  const run = prev.then(async () => {
+    if (minIntervalMs > 0) {
+      const last = state.lastByOrigin.get(origin) ?? 0
+      const wait = last + minIntervalMs - Date.now()
+      if (wait > 0) await sleep(wait)
+    }
+    state.lastByOrigin.set(origin, Date.now())
+    return fn()
+  })
+  state.chainByOrigin.set(origin, run.catch(() => {}))
+  return run
+}
+
+export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): Promise<WebfetchResult> {
+  let current: URL
+  try {
+    current = new URL(opts.url)
+  } catch {
+    throw new Error(`URL tidak valid: ${opts.url}`)
+  }
+  if (opts.method !== undefined && opts.method.toUpperCase() !== "GET") {
+    throw new Error("builder_webfetch hanya GET: POST tidak pernah di-retry (rawan duplikasi aksi)")
+  }
+  if (current.protocol !== "http:" && current.protocol !== "https:") throw new Error("hanya URL http/https yang didukung")
+  if (current.username || current.password) throw new Error("URL berkredensial tidak didukung")
+  const totalTimeout = Math.min(120000, Math.max(1000, opts.timeoutMs ?? 30000))
+  const deadline = Date.now() + totalTimeout
+  const maxRetries = Math.min(5, Math.max(0, Math.round(opts.retries ?? 2)))
+  const baseDelay = Math.min(10000, Math.max(0, opts.baseDelayMs ?? 500))
+  const maxRedirects = Math.min(10, Math.max(0, Math.round(opts.maxRedirects ?? 5)))
+  const maxBytes = Math.min(2000000, Math.max(1024, opts.maxBytes ?? 200000))
+  const format = opts.format ?? "markdown"
+  const userAgent = opts.userAgent?.trim() || "builder-webfetch/1.0"
+
+  let attempts = 0
+  let redirects = 0
+  let lastError: Error | undefined
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (opts.signal?.aborted) throw new Error("dibatalkan")
+    if (Date.now() >= deadline) throw new Error(`timeout total ${totalTimeout}ms`)
+    attempts++
+    try {
+      let url = new URL(current.href)
+      let redirectCount = 0
+      for (;;) {
+        if (Date.now() >= deadline) throw new Error(`timeout total ${totalTimeout}ms`)
+        const headers: Record<string, string> = { ...(opts.headers ?? {}) }
+        const jarForHost = state.jar.get(url.hostname)
+        if (jarForHost && jarForHost.size) {
+          headers.cookie = [...jarForHost.entries()].map(([k, v]) => `${k}=${v}`).join("; ")
+        }
+        const remaining = deadline - Date.now()
+        const attemptTimeout = Math.min(opts.attemptTimeoutMs && opts.attemptTimeoutMs > 0 ? opts.attemptTimeoutMs : remaining, remaining)
+        const resp = await withRateLimit(state, url.origin, Math.max(0, opts.minIntervalMs ?? 0), () =>
+          rawRequestOnce(url, {
+            attemptTimeoutMs: Math.max(1, attemptTimeout),
+            maxBytes,
+            userAgent,
+            extraHeaders: headers,
+            signal: opts.signal,
+          }),
+        )
+        // Simpan cookie dari respons untuk request berikutnya (jar sesi).
+        const setCookies = resp.headers["set-cookie"]
+        if (setCookies?.length) {
+          if (!state.jar.has(url.hostname)) state.jar.set(url.hostname, new Map())
+          const jar = state.jar.get(url.hostname)!
+          for (const sc of setCookies) {
+            const pair = sc.split(";")[0]
+            const eq = pair.indexOf("=")
+            if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim())
+          }
+        }
+        const location = resp.headers.location
+        if ([301, 302, 303, 307, 308].includes(resp.status) && location && redirectCount < maxRedirects) {
+          const next = new URL(location, url)
+          if (next.protocol !== "http:" && next.protocol !== "https:") throw new Error(`redirect ke protokol tidak didukung: ${next.protocol}`)
+          if (next.username || next.password) throw new Error("redirect berkredensial tidak didukung")
+          url = next
+          redirectCount++
+          redirects++
+          continue
+        }
+        if (RETRYABLE_STATUS.has(resp.status) && attempt < maxRetries) {
+          const retryAfter = resp.headers["retry-after"]
+          const raMs = retryAfter ? (Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now())) : 0
+          const backoff = Math.min(10000, Math.max(raMs, baseDelay * 2 ** attempt) + Math.floor(Math.random() * 250))
+          if (Date.now() + backoff >= deadline) throw new Error(`timeout total ${totalTimeout}ms`)
+          await sleep(backoff)
+          break
+        }
+        const contentType = String(resp.headers["content-type"] ?? "")
+        const rawText = decodeBody(resp.body, contentType)
+        const text =
+          format === "html"
+            ? rawText
+            : /html/i.test(contentType)
+              ? format === "markdown"
+                ? htmlToMarkdown(rawText)
+                : htmlToMarkdown(rawText).replace(/[#>*`]/g, "")
+              : rawText
+        const outHeaders: Record<string, string> = {}
+        for (const k of ["content-type", "content-length", "date", "server", "cache-control", "etag", "last-modified"]) {
+          const v = resp.headers[k]
+          if (typeof v === "string") outHeaders[k] = v
+        }
+        return {
+          status: resp.status,
+          url: url.href,
+          headers: outHeaders,
+          contentType,
+          text,
+          truncated: resp.truncated,
+          attempts,
+          redirects,
+        }
+      }
+    } catch (err) {
+      lastError = err as Error
+      if (opts.signal?.aborted) throw lastError
+      if (attempt >= maxRetries) break
+      const backoff = Math.min(10000, baseDelay * 2 ** attempt + Math.floor(Math.random() * 250))
+      if (Date.now() + backoff >= deadline) break
+      await sleep(backoff)
+    }
+  }
+  throw lastError ?? new Error("fetch gagal")
+}

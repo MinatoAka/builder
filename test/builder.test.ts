@@ -292,7 +292,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh dua tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh tiga tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -327,6 +327,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_render",
         "builder_tui_screenshot",
         "builder_tui_theme_audit",
+        "builder_webfetch",
         "builder_worktree",
         "builder_write_file",
       ],
@@ -2248,6 +2249,117 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(parsed.rows[0].error, undefined)
     } finally {
       cleanup()
+    }
+  })
+
+  test("builder_webfetch: retry 503, redirect, cookie jar sesi, rate-limit, cap byte", async () => {
+    const { default: http } = await import("node:http")
+    let flakyHits = 0
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1")
+      if (url.pathname === "/flaky") {
+        flakyHits++
+        if (flakyHits < 3) {
+          res.writeHead(503, { "content-type": "text/plain" })
+          res.end("sibuk")
+          return
+        }
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end("akhirnya")
+        return
+      }
+      if (url.pathname === "/redir") {
+        res.writeHead(302, { location: "/target" })
+        res.end()
+        return
+      }
+      if (url.pathname === "/target") {
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end("Tiba Tujuan")
+        return
+      }
+      if (url.pathname === "/set") {
+        res.writeHead(200, { "content-type": "text/plain", "set-cookie": ["sid=abc123; Path=/"] })
+        res.end("tersimpan")
+        return
+      }
+      if (url.pathname === "/who") {
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end(`cookie:${req.headers.cookie ?? "-"}`)
+        return
+      }
+      if (url.pathname === "/big") {
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end("x".repeat(10000))
+        return
+      }
+      res.writeHead(404)
+      res.end("tidak ada")
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const { call } = await loadPlugin(tempRoot())
+      const flaky = await call("builder_webfetch", { url: `${base}/flaky`, retries: 3, baseDelayMs: 10 })
+      assert.equal(flaky.parsed.ok, true, JSON.stringify(flaky.parsed))
+      assert.equal(flaky.parsed.text, "akhirnya")
+      assert.equal(flaky.parsed.attempts, 3)
+
+      const redir = await call("builder_webfetch", { url: `${base}/redir` })
+      assert.equal(redir.parsed.ok, true)
+      assert.equal(redir.parsed.redirects, 1)
+      assert.match(redir.parsed.text, /Tiba Tujuan/)
+
+      await call("builder_webfetch", { url: `${base}/set` })
+      const who = await call("builder_webfetch", { url: `${base}/who` })
+      assert.match(who.parsed.text, /cookie:sid=abc123/)
+
+      const t0 = Date.now()
+      await call("builder_webfetch", { url: `${base}/target`, minIntervalMs: 350 })
+      await call("builder_webfetch", { url: `${base}/target`, minIntervalMs: 350 })
+      const elapsed = Date.now() - t0
+      assert.ok(elapsed >= 300, `rate-limit: dua request berjarak 350ms, elapsed=${elapsed}ms`)
+
+      const big = await call("builder_webfetch", { url: `${base}/big`, maxBytes: 1024 })
+      assert.equal(big.parsed.truncated, true)
+      assert.ok(big.parsed.text.length <= 1024)
+
+      const cred = await call("builder_webfetch", { url: "https://user:pass@example.com/x" })
+      assert.equal(cred.parsed.ok, false)
+      assert.match(cred.parsed.error, /berkredensial/)
+
+      // POST tidak pernah jalan apalagi di-retry.
+      const post = await call("builder_webfetch", { url: `${base}/target`, method: "POST" })
+      assert.equal(post.parsed.ok, false)
+      assert.match(post.parsed.error, /hanya GET/)
+      assert.equal(await call("builder_webfetch", { url: `${base}/flaky`, method: "POST", retries: 3 }).then((r) => r.parsed.ok), false)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("builder_webfetch: challenge Cloudflare jatuh ke fallback browser headless", async () => {
+    const { default: http } = await import("node:http")
+    const server = http.createServer((req, res) => {
+      const ua = String(req.headers["user-agent"] ?? "")
+      if (/HeadlessChrome/.test(ua)) {
+        res.writeHead(200, { "content-type": "text/html" })
+        res.end("<html><head><title>Asli</title></head><body><h1>Konten Asli Lolos</h1></body></html>")
+        return
+      }
+      res.writeHead(403, { "content-type": "text/html", server: "cloudflare" })
+      res.end("<html><head><title>Just a moment...</title></head><body>challenges.cloudflare.com — enable javascript and cookies</body></html>")
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    try {
+      const { call } = await loadPlugin(tempRoot())
+      const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
+      if (parsed.via === "direct" && /fallback browser gagal/.test(parsed.error ?? "")) return // tanpa browser terinstall
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.equal(parsed.via, "browser")
+      assert.match(parsed.text, /Konten Asli Lolos/)
+    } finally {
+      server.close()
     }
   })
 

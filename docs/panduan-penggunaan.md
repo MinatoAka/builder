@@ -754,6 +754,28 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   ringkasan pprof top-15 fungsi self/total CPU + memori dari run
   head. Worktree dibersihkan sesudahnya; klaim sebelum/sesudah
   digate angka alokasi.
+- **`builder_webfetch`** `{url, format?, timeoutMs?, attemptTimeoutMs?, retries?, baseDelayMs?, minIntervalMs?, maxRedirects?, maxBytes?, userAgent?, headers?}` →
+  `{ok, status, url, content_type, headers, text, truncated, attempts, redirects}` —
+  fetch URL teroptimasi untuk konteks model, melengkapi `webfetch`
+  bawaan dengan kontrol transport yang tidak dibukanya: retry +
+  backoff pada error jaringan/429/502/503/504 (menghormati
+  `Retry-After`), timeout total dan per-attempt, rate-limit per
+  origin, cookie jar per sesi, batas redirect, dan cap ukuran byte
+  dengan flag `truncated`. Bentuknya sengaja **mini-browser tanpa
+  mesin browser**: request HTTP polos, JavaScript halaman tidak
+  pernah dieksekusi, hanya GET, URL berkredensial ditolak, dan teks
+  HTML dikonversi kasar ke markdown (script/style dibuang) — ringan
+  di device lemah dan aman sebagai data untuk AI, bukan permukaan
+  eksekusi. DoH sengaja tidak didukung di sini (resolusi mengikuti
+  sistem). Bila respons mentok di challenge Cloudflare
+  (403/429/503 bermarker challenge), tool **jatuh otomatis ke
+  browser headless** (`browserFallback`, default aktif): halaman
+  dimuat Chromium lokal, challenge JS ditunggu sampai lolos, lalu
+  teks/HTML hasilnya dikonversi seperti biasa (`via: "browser"`).
+  Tanpa browser terinstall, hasil challenge asli dikembalikan apa
+  adanya dengan catatan fallback gagal di field `error`. Untuk
+  fetch teks biasa, jalur lama `tui_render` → preview → screenshot
+  dan `builder_screenshot` web tetap ada.
 - **`builder_worktree`** `{action, name?, ref?, force?}` →
   `{ok, action?, name?, path?, ref?, main?, worktrees?}` — isolasi
   kerja paralel/subagen dalam git worktree terpisah di sebelah repo
