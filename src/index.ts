@@ -1206,7 +1206,24 @@ function buildTools(state: State) {
           return jsonResult({ ok: false, session: "", screen: "", error: "command harus array string tidak kosong (maks. 50 item)" })
         }
       } else if (fs.existsSync(path.join(root, "go.mod"))) {
-        command = ["go", "run", "."]
+        // `go run .` hanya benar bila main package di root. Layout umum
+        // cmd/<nama>/main.go harus dirujuk eksplisit — dan biner dist
+        // terakhir selalu lebih dulu dipakai bila ada (tanpa ini pane
+        // langsung mati sesudah capture pertama di layout cmd/*).
+        const packagedBin = findPackageBinary()
+        if (packagedBin) {
+          command = [packagedBin]
+        } else {
+          let pkgArg = "."
+          try {
+            const mains = fs
+              .readdirSync(path.join(root, "cmd"), { withFileTypes: true })
+              .filter((e) => e.isDirectory() && fs.existsSync(path.join(root, "cmd", e.name, "main.go")))
+              .map((e) => e.name)
+            if (mains.length === 1) pkgArg = `./cmd/${mains[0]}`
+          } catch {}
+          command = ["go", "run", pkgArg]
+        }
       } else {
         // Default TS/JS: script start/dev dari package.json via package manager lockfile.
         let script: string | undefined

@@ -2229,6 +2229,28 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("tui_matrix tanpa themes: command default memakai biner dist (layout cmd/* tidak mati)", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "cmd/app"), { recursive: true })
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
+    // main.go TIDAK bisa jalan via `go run .` dari root (memang tidak ada
+    // file Go di root) — satu-satunya jalur sehat adalah biner dist/.
+    fs.writeFileSync(path.join(root, "cmd/app/main.go"), "package main\n\nfunc main() {}\n")
+    const binPath = path.join(root, "dist/app")
+    fs.writeFileSync(binPath, '#!/bin/sh\nprintf "READY\\npendek\\n"\nsleep 30\n')
+    fs.chmodSync(binPath, 0o755)
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed } = await call("builder_tui_matrix", { sizes: [{ cols: 40, rows: 10 }] })
+      assert.equal(parsed.cells, 1, JSON.stringify(parsed))
+      assert.equal(parsed.rows[0].ok, true, JSON.stringify(parsed.rows[0]))
+      assert.equal(parsed.rows[0].error, undefined)
+    } finally {
+      cleanup()
+    }
+  })
+
   test("sandboxFiles di luar proyek ditolak sebelum sesi dibuat", async () => {
     const { call } = await loadPlugin(tempRoot())
     const { parsed } = await call("builder_tui_capture", { command: ["true"], sandboxFiles: ["../rahasia.txt"] })
