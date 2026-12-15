@@ -725,6 +725,35 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   hanya oleh hue. Palet bisa inline, tunggal (`palette`), atau
   file JSON project (`themesFile`, isi `{themes:{...}}` atau map
   nama→palet langsung).
+- **`builder_tui_matrix`** `{command?, themes?, sizes?, scenarios?, env?, sandbox?, sandboxFiles?, waitMs?, screenshot?, goldenDir?}` →
+  `{ok, cells, failures, rows}` — menjalankan matriks tema × ukuran ×
+  skenario keys/mouse dalam satu panggilan. Tiap sel: sesi baru
+  (sandbox + `configPatch` tema bila diberikan), skenario diterapkan,
+  lalu dilaporkan pelanggaran overflow, byte ANSI, dan status per
+  sel. Dengan `screenshot: true` tiap sel juga dirender PNG (ke
+  `goldenDir` sebagai `<tema>-<cols>x<rows>-<n>.png` bila diberikan,
+  dibandingkan byte-per-byte dengan golden yang sudah ada), sehingga
+  verifikasi frame gradien/layout/rusak lebar cukup satu panggilan.
+- **`builder_backtest_sweep`** `{symbols, grid?, feeScenarios?, binary?, configPath?, splitHalf?, timeoutMs?, outFile?}` →
+  `{ok, rows, errors, out_file?}` — sweep parameter backtest dalam
+  satu panggilan: grid override config (path bertitik di JSON
+  config, mis. `signal.zone_pct`) dikali daftar simbol (dan skenario
+  fee opsional yang dihitung ulang per trade) dijalankan lewat
+  biner dist terakhir atau satu kali build Go ke temp, dengan salinan
+  config temporer — config asli tidak disentuh. Tabel ringkas per
+  baris: trades, winrate, median/avg return, TP1 rate, invalidasi,
+  split-half (median paruh 1 vs 2 + flag `overfit_risk`), dan
+  `small_sample` untuk <30 trade. `outFile` menulis artefak JSON/CSV
+  di dalam proyek bila diminta.
+- **`builder_bench_compare`** `{baseRef?, headRef?, pattern?, pkg?, count?, timeoutMs?, pprof?}` →
+  `{ok, comparisons, regressions_allocs, pprof_cpu_top?, pprof_mem_top?}` —
+  membandingkan benchmark dua ref (default `HEAD~1` vs `HEAD`) di
+  worktree git temporer terpisah dengan jumlah sampel sama: delta
+  median ns/op (dengan CV/noisy), delta deterministik B/op +
+  allocs/op, gerbang regresi alokasi (`allocs_regression`), dan
+  ringkasan pprof top-15 fungsi self/total CPU + memori dari run
+  head. Worktree dibersihkan sesudahnya; klaim sebelum/sesudah
+  digate angka alokasi.
 - **`builder_bench`** `{pattern?, pkg?, count?, timeoutMs?}` →
   `{ok, rows, summary}` — menjalankan `go test -bench` terdaftar
   dengan sampel minimal 5 run per benchmark, lalu mengagregasi per

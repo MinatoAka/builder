@@ -292,7 +292,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("dua puluh delapan tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh satu tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -306,7 +306,9 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_audit_performance",
         "builder_audit_secrets",
         "builder_audit_web_security",
+        "builder_backtest_sweep",
         "builder_bench",
+        "builder_bench_compare",
         "builder_build_apk",
         "builder_build_web",
         "builder_check_painter",
@@ -321,6 +323,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_capture",
         "builder_tui_gradient",
         "builder_tui_keys",
+        "builder_tui_matrix",
         "builder_tui_render",
         "builder_tui_screenshot",
         "builder_tui_theme_audit",
@@ -2019,6 +2022,138 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.ok(!fs.existsSync(pwn))
     const traversal = await call("builder_bench", { pkg: "../..." })
     assert.equal(traversal.parsed.ok, false)
+  })
+
+  test("builder_bench_compare: delta alokasi base vs HEAD lewat worktree", async () => {
+    const root = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    try {
+      execFileSync("go", ["version"], { stdio: "pipe" })
+    } catch {
+      return // tanpa Go di host ini, jalur worktree tidak bisa dibuktikan
+    }
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/benchcmp\n\ngo 1.22\n")
+    const benchSrc = (optimized: boolean) =>
+      [
+        "package x",
+        "",
+        'import "testing"',
+        "",
+        optimized
+          ? "func toy(n int) int { s := make([]int, 0, n); for i := 0; i < n; i++ { s = append(s, i) }; return len(s) }"
+          : "func toy(n int) int { var s []int; for i := 0; i < n; i++ { s = append(s, i) }; return len(s) }",
+        "",
+        "func BenchmarkToy(b *testing.B) {",
+        "\tfor i := 0; i < b.N; i++ { _ = toy(50) }",
+        "}",
+        "",
+      ].join("\n")
+    fs.writeFileSync(path.join(root, "x_test.go"), benchSrc(false))
+    git("add", "-A")
+    git("commit", "-m", "base: append tanpa kapasitas")
+    fs.writeFileSync(path.join(root, "x_test.go"), benchSrc(true))
+    git("add", "-A")
+    git("commit", "-m", "head: prealloc")
+
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_bench_compare", { pattern: "Toy", pprof: false, timeoutMs: 300000 })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.equal(parsed.base_ref, "HEAD~1")
+    const cmp = parsed.comparisons.find((c: any) => c.benchmark === "BenchmarkToy")
+    assert.ok(cmp, JSON.stringify(parsed.comparisons))
+    assert.ok(cmp.allocs_per_op_after < cmp.allocs_per_op_before, JSON.stringify(cmp))
+    assert.equal(cmp.allocs_regression, false)
+    assert.equal(parsed.regressions_allocs.length, 0)
+    // Worktree dan direktori temp sudah dibersihkan.
+    const worktrees = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
+    assert.equal(worktrees.trim().split("\n").filter((l) => l.startsWith("worktree ")).length, 1)
+  })
+
+  test("backtest_sweep: grid x simbol x fee jadi satu tabel, config asli utuh", async () => {
+    const root = tempRoot()
+    const originalConfig = JSON.stringify({ signal: { zone_pct: 3 } }, null, 2) + "\n"
+    fs.writeFileSync(path.join(root, "config.json"), originalConfig)
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    const fakeBin = path.join(root, "dist/chronosprem")
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/usr/bin/env python3",
+        "import sys, json",
+        'cfg = json.load(open(sys.argv[sys.argv.index("--config") + 1]))',
+        'pair = sys.argv[sys.argv.index("--backtest") + 1]',
+        'zone = cfg.get("signal", {}).get("zone_pct", 0)',
+        "rets = [10, -5, 20, -2] if zone >= 2 else [5, -1, -2, 3]",
+        'dates = ["2026-01-10", "2026-03-10", "2026-09-10", "2026-11-10"]',
+        "trades = [{\"entry_date\": d, \"exit_date\": d, \"entry_price\": 100, \"exit_price\": 100, \"exit_reason\": \"tp1\", \"return_pct\": r, \"hit_tp1\": r > 0} for d, r in zip(dates, rets)]",
+        "wins = sum(1 for r in rets if r > 0)",
+        'summary = {"trades": len(rets), "wins": wins, "win_rate_pct": wins * 100 / len(rets), "tp1_hits": wins, "tp1_hit_rate_pct": wins * 100 / len(rets), "tp2_hits": 0, "invalidations": 0, "avg_return_pct": sum(rets) / len(rets), "median_return_pct": sorted(rets)[1:3] and (sorted(rets)[1] + sorted(rets)[2]) / 2, "total_return_pct": sum(rets), "median_mfe_pct": 0, "median_mae_pct": 0, "median_days_to_tp1": 1}',
+        'print(json.dumps({"pair": pair, "bars": 100, "from": "2026-01-01", "to": "2026-12-31", "trades": trades, "summary": summary}))',
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(fakeBin, 0o755)
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_backtest_sweep", {
+      symbols: ["AAA/IDR", "BBB/IDR"],
+      grid: { "signal.zone_pct": [3, 1] },
+      feeScenarios: [
+        { name: "base", buyFeeRate: 0, sellFeeRate: 0 },
+        { name: "idx", buyFeeRate: 0.0015, sellFeeRate: 0.0015 },
+      ],
+    })
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.equal(parsed.rows.length, 8) // 2 grid x 2 simbol x 2 fee
+    const zone3 = parsed.rows.find((r: any) => r.symbol === "AAA/IDR" && r.params["signal.zone_pct"] === 3 && r.fee_scenario === "base")
+    assert.equal(zone3.trades, 4)
+    assert.equal(zone3.winrate_pct, 50)
+    assert.equal(zone3.half1.trades, 2)
+    assert.equal(zone3.half2.trades, 2)
+    const zone3Fee = parsed.rows.find((r: any) => r.symbol === "AAA/IDR" && r.params["signal.zone_pct"] === 3 && r.fee_scenario === "idx")
+    assert.ok(zone3Fee.median_return_pct < zone3.median_return_pct)
+    assert.equal(fs.readFileSync(path.join(root, "config.json"), "utf8"), originalConfig)
+  })
+
+  test("tui_matrix: satu panggilan lintas tema/configPatch x ukuran melaporkan overflow per sel", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ theme: "dark" }) + "\n")
+    const script = path.join(root, "frame.js")
+    fs.writeFileSync(
+      script,
+      [
+        'const fs = require("fs");',
+        'const cfg = JSON.parse(fs.readFileSync("config.json", "utf8"));',
+        'console.log("THEME " + (cfg.theme || "?") + " ENV " + (process.env.APP_THEME || "-"));',
+        'console.log("X".repeat(90));',
+        "setTimeout(() => {}, 30000);",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed } = await call("builder_tui_matrix", {
+        command: ["node", script],
+        themes: [{ name: "aurora", configPatch: { theme: "aurora" }, env: { APP_THEME: "aurora" } }],
+        sizes: [
+          { cols: 40, rows: 10 },
+          { cols: 120, rows: 10 },
+        ],
+      })
+      if (!parsed.ok && /tmux|sesi/.test(parsed.rows?.[0]?.error ?? "")) return
+      assert.equal(parsed.cells, 2, JSON.stringify(parsed))
+      const narrow = parsed.rows.find((r: any) => r.cols === 40)
+      const wide = parsed.rows.find((r: any) => r.cols === 120)
+      assert.equal(narrow.ok, false)
+      assert.ok(narrow.overflow_issues >= 1)
+      assert.equal(wide.ok, true, JSON.stringify(wide))
+      assert.ok(wide.ansi_bytes > 0)
+      assert.equal(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")).theme, "dark")
+    } finally {
+      cleanup()
+    }
   })
 
   test("sandboxFiles di luar proyek ditolak sebelum sesi dibuat", async () => {

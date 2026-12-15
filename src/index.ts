@@ -91,6 +91,9 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_tui_screenshot",
   "builder_tui_theme_audit",
   "builder_bench",
+  "builder_bench_compare",
+  "builder_backtest_sweep",
+  "builder_tui_matrix",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -974,6 +977,7 @@ function buildTools(state: State) {
 
   const createTuiSandbox = (
     requested: unknown,
+    configPatch?: Record<string, string | number | boolean>,
   ): { ok: true; dir: string; hashes: Map<string, string>; copied: string[] } | { ok: false; error: string } => {
     let files: string[]
     if (Array.isArray(requested)) {
@@ -1027,6 +1031,27 @@ function buildTools(state: State) {
         hashes.set(resolved.rel, hashFileSha256(destAbs))
         copied.push(resolved.rel)
       }
+    }
+    // Patch config.json salinan (mis. {"theme":"aurora"}) — snapshot
+    // hash diambil sesudah patch supaya diff hanya melaporkan
+    // perubahan oleh aplikasi itu sendiri.
+    if (configPatch && hashes.has("config.json")) {
+      try {
+        const cfgAbs = path.join(dir, "config.json")
+        const cfg = JSON.parse(fs.readFileSync(cfgAbs, "utf8")) as Record<string, unknown>
+        for (const [dotted, value] of Object.entries(configPatch)) {
+          const segments = dotted.split(".")
+          let node: Record<string, unknown> = cfg
+          for (let i = 0; i < segments.length - 1; i++) {
+            const cur = node[segments[i]]
+            if (!cur || typeof cur !== "object" || Array.isArray(cur)) node[segments[i]] = {}
+            node = node[segments[i]] as Record<string, unknown>
+          }
+          node[segments[segments.length - 1]] = value
+        }
+        fs.writeFileSync(cfgAbs, JSON.stringify(cfg, null, 2) + "\n", "utf8")
+        hashes.set("config.json", hashFileSha256(cfgAbs))
+      } catch {}
     }
     return { ok: true, dir, hashes, copied }
   }
@@ -1202,7 +1227,29 @@ function buildTools(state: State) {
       let sandboxMeta: { dir: string; hashes: Map<string, string> } | undefined
       let sessionCwd = root
       if (input?.sandbox === true || Array.isArray(input?.sandboxFiles)) {
-        const created = createTuiSandbox(input?.sandboxFiles)
+        let configPatch: Record<string, string | number | boolean> | undefined
+        if (input?.sandboxConfigPatch !== undefined) {
+          const rawPatch = input.sandboxConfigPatch as Record<string, unknown>
+          const validPatch =
+            rawPatch &&
+            typeof rawPatch === "object" &&
+            !Array.isArray(rawPatch) &&
+            Object.entries(rawPatch).every(
+              ([k, v]) =>
+                k.split(".").every((s) => /^[A-Za-z0-9_]+$/.test(s)) &&
+                (typeof v === "string" || typeof v === "number" || typeof v === "boolean"),
+            )
+          if (!validPatch) {
+            return jsonResult({
+              ok: false,
+              session: "",
+              screen: "",
+              error: "sandboxConfigPatch harus objek {path.dotted: skalar} (mis. {\"theme\":\"aurora\"})",
+            })
+          }
+          configPatch = rawPatch as Record<string, string | number | boolean>
+        }
+        const created = createTuiSandbox(input?.sandboxFiles, configPatch)
         if (!created.ok) return jsonResult({ ok: false, session: "", screen: "", error: created.error })
         sandboxMeta = { dir: created.dir, hashes: created.hashes }
         sessionCwd = created.dir
@@ -1500,6 +1547,34 @@ function buildTools(state: State) {
     return jsonResult(output)
   }
 
+  const screenshotScreenText = async (
+    screenText: string,
+    outAbs: string,
+    opts: { width: number; height: number; title?: string; signal?: AbortSignal },
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const htmlPath = path.join(os.tmpdir(), `builder-tui-shot-${crypto.randomBytes(6).toString("hex")}.html`)
+    try {
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true })
+      fs.writeFileSync(htmlPath, renderTuiHtml(screenText.slice(0, 200000), { title: opts.title }), "utf8")
+      const shot = await takeScreenshot({
+        url: pathToFileURL(htmlPath).href,
+        outFile: outAbs,
+        width: opts.width,
+        height: opts.height,
+        timeoutMs: options.screenshotTimeoutMs,
+        browserPath: options.browserPath,
+        signal: opts.signal,
+      })
+      return shot.ok ? { ok: true } : { ok: false, error: shot.error ?? "screenshot gagal" }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    } finally {
+      try {
+        fs.unlinkSync(htmlPath)
+      } catch {}
+    }
+  }
+
   const tuiScreenshot = async (input: any, ctx: any) => {
     let screenText = typeof input?.screen === "string" ? input.screen : ""
     let sessionName = ""
@@ -1528,26 +1603,12 @@ function buildTools(state: State) {
     }
     const width = clampInt(input?.width, Math.min(2400, colsDetected * 9 + 48), 240, 3000) ?? 800
     const height = clampInt(input?.height, Math.min(2000, lines.length * 21 + 48), 200, 2400) ?? 600
-    const htmlPath = path.join(os.tmpdir(), `builder-tui-shot-${crypto.randomBytes(6).toString("hex")}.html`)
-    let shot: { ok: boolean; file?: string; error?: string }
-    try {
-      fs.writeFileSync(htmlPath, renderTuiHtml(screenText.slice(0, 200000), { title: typeof input?.title === "string" ? input.title : undefined }), "utf8")
-      shot = await takeScreenshot({
-        url: pathToFileURL(htmlPath).href,
-        outFile: outAbs,
-        width,
-        height,
-        timeoutMs: options.screenshotTimeoutMs,
-        browserPath: options.browserPath,
-        signal: ctx?.signal,
-      })
-    } catch (err) {
-      return jsonResult({ ok: false, file: outAbs, error: (err as Error).message })
-    } finally {
-      try {
-        fs.unlinkSync(htmlPath)
-      } catch {}
-    }
+    const shot = await screenshotScreenText(screenText, outAbs, {
+      width,
+      height,
+      title: typeof input?.title === "string" ? input.title : undefined,
+      signal: ctx?.signal,
+    })
     if (!shot.ok) return jsonResult({ ok: false, file: outAbs, error: shot.error ?? "screenshot gagal" })
 
     const output: Record<string, unknown> = {
@@ -1584,6 +1645,185 @@ function buildTools(state: State) {
       state.tuiShots.set(sessionName, { file: outAbs, plain })
     }
     return jsonResult(output)
+  }
+
+  const tuiMatrixTool = async (input: any, ctx: any) => {
+    const parseRes = (res: any): any => {
+      try {
+        return typeof res?.content === "string" ? JSON.parse(res.content) : res?.output
+      } catch {
+        return { ok: false, error: "hasil tool internal tidak bisa diparse" }
+      }
+    }
+    type ThemeSpec = { name: string; env?: Record<string, string>; configPatch?: Record<string, string | number | boolean> }
+    const themes: ThemeSpec[] = []
+    const rawThemes: unknown[] = Array.isArray(input?.themes) && input.themes.length ? input.themes : [{ name: "default" }]
+    if (rawThemes.length > 6) return jsonResult({ ok: false, rows: [], error: "themes maks. 6 entri" })
+    for (const t of rawThemes) {
+      if (typeof t === "string" && t.trim()) {
+        themes.push({ name: t.trim() })
+        continue
+      }
+      if (!t || typeof t !== "object" || Array.isArray(t)) return jsonResult({ ok: false, rows: [], error: "themes harus string atau objek {name, env?, configPatch?}" })
+      const o = t as Record<string, unknown>
+      const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : ""
+      if (!name) return jsonResult({ ok: false, rows: [], error: "tiap tema butuh name" })
+      const envParsed = parseEnvInput(o.env)
+      if (!envParsed.ok) return jsonResult({ ok: false, rows: [], error: `tema ${name}: ${envParsed.error}` })
+      let configPatch: ThemeSpec["configPatch"]
+      if (o.configPatch !== undefined) {
+        const cp = o.configPatch as Record<string, unknown>
+        const valid =
+          cp &&
+          typeof cp === "object" &&
+          !Array.isArray(cp) &&
+          Object.entries(cp).every(
+            ([k, v]) =>
+              k.split(".").every((s) => /^[A-Za-z0-9_]+$/.test(s)) &&
+              (typeof v === "string" || typeof v === "number" || typeof v === "boolean"),
+          )
+        if (!valid) return jsonResult({ ok: false, rows: [], error: `tema ${name}: configPatch tidak valid` })
+        configPatch = cp as Record<string, string | number | boolean>
+      }
+      themes.push({ name, env: envParsed.env, configPatch })
+    }
+    const rawSizes: unknown[] = Array.isArray(input?.sizes) && input.sizes.length ? input.sizes : [{ cols: 80, rows: 24 }]
+    if (rawSizes.length > 6) return jsonResult({ ok: false, rows: [], error: "sizes maks. 6 entri" })
+    const sizes = rawSizes.map((s) => {
+      const o = (s ?? {}) as Record<string, unknown>
+      return {
+        cols: clampInt(o.cols, 80, 20, 500) ?? 80,
+        rows: clampInt(o.rows, 24, 10, 300) ?? 24,
+      }
+    })
+    const rawScenarios: unknown[] = Array.isArray(input?.scenarios) && input.scenarios.length ? input.scenarios : [{}]
+    if (rawScenarios.length > 4) return jsonResult({ ok: false, rows: [], error: "scenarios maks. 4 entri" })
+    const scenarios = rawScenarios.map((s, i) => {
+      const o = (s ?? {}) as Record<string, unknown>
+      return {
+        name: typeof o.name === "string" && o.name.trim() ? o.name.trim() : `scenario-${i + 1}`,
+        keys: o.keys,
+        mouse: o.mouse,
+        waitFor: typeof o.waitFor === "string" && o.waitFor ? o.waitFor : undefined,
+      }
+    })
+    const totalCells = themes.length * sizes.length * scenarios.length
+    if (totalCells > 24) {
+      return jsonResult({ ok: false, rows: [], error: `matriks terlalu besar: ${themes.length}x${sizes.length}x${scenarios.length} = ${totalCells} sel (maks. 24)` })
+    }
+    let goldenAbs: string | undefined
+    if (typeof input?.goldenDir === "string" && input.goldenDir.trim()) {
+      const resolvedGolden = resolveInsideProject(root, input.goldenDir.trim())
+      if (!resolvedGolden.ok) return jsonResult({ ok: false, rows: [], error: `goldenDir di luar proyek: ${input.goldenDir}` })
+      goldenAbs = resolvedGolden.abs
+      fs.mkdirSync(goldenAbs, { recursive: true })
+    }
+    const wantScreenshot = input?.screenshot === true
+    const rowsOut: Record<string, unknown>[] = []
+    let failures = 0
+    for (const theme of themes) {
+      for (const size of sizes) {
+        for (let si = 0; si < scenarios.length; si++) {
+          const scenario = scenarios[si]
+          const row: Record<string, unknown> = {
+            theme: theme.name,
+            cols: size.cols,
+            rows: size.rows,
+            scenario: scenario.name,
+          }
+          let session = ""
+          try {
+            const mergedEnv = { ...(parseEnvInput(input?.env).ok ? (parseEnvInput(input?.env) as { env?: Record<string, string> }).env : undefined), ...theme.env }
+            const startParsed = parseRes(
+              await tuiCapture(
+                {
+                  command: input?.command,
+                  cols: size.cols,
+                  rows: size.rows,
+                  waitMs: input?.waitMs,
+                  waitFor: scenario.waitFor,
+                  color: true,
+                  env: Object.keys(mergedEnv).length ? mergedEnv : undefined,
+                  sandbox: theme.configPatch !== undefined || input?.sandbox === true,
+                  sandboxFiles: input?.sandboxFiles,
+                  sandboxConfigPatch: theme.configPatch,
+                },
+                ctx,
+              ),
+            )
+            if (!startParsed?.ok) {
+              row.ok = false
+              row.error = String(startParsed?.error ?? "capture awal gagal")
+              failures++
+              rowsOut.push(row)
+              continue
+            }
+            session = String(startParsed.session ?? "")
+            let ansi = String(startParsed.screen_ansi ?? startParsed.screen ?? "")
+            if (scenario.keys !== undefined || scenario.mouse !== undefined) {
+              const keysParsed = parseRes(
+                await tuiKeys(
+                  { session, keys: scenario.keys, mouse: scenario.mouse, waitFor: scenario.waitFor, waitMs: input?.waitMs, color: true },
+                  ctx,
+                ),
+              )
+              if (!keysParsed?.ok) {
+                row.ok = false
+                row.error = String(keysParsed?.error ?? "keys/mouse gagal")
+                failures++
+                rowsOut.push(row)
+                continue
+              }
+              ansi = String(keysParsed.screen_ansi ?? keysParsed.screen ?? ansi)
+            }
+            const plain = stripAnsi(ansi)
+            const audit = auditTuiText(ansi, size.cols)
+            const overflows = audit.issues.filter((i) => i.type === "overflow")
+            row.ansi_bytes = Buffer.byteLength(ansi, "utf8")
+            row.overflow_issues = overflows.length
+            row.wide_lines = overflows.map((o) => o.line)
+            row.ok = overflows.length === 0
+            if (!row.ok) failures++
+            if (wantScreenshot) {
+              const colsDetected = Math.max(1, ...plain.split("\n").map((l) => displayWidth(l)))
+              const shotAbs = goldenAbs
+                ? path.join(goldenAbs, `${theme.name}-${size.cols}x${size.rows}-${si + 1}.png`)
+                : path.join(os.tmpdir(), `builder-tui-matrix-${crypto.randomBytes(4).toString("hex")}.png`)
+              const goldenBefore = goldenAbs && fs.existsSync(shotAbs) ? fs.readFileSync(shotAbs) : undefined
+              const shot = await screenshotScreenText(ansi, shotAbs, {
+                width: Math.min(2400, colsDetected * 9 + 48),
+                height: Math.min(2000, plain.split("\n").length * 21 + 48),
+                title: `${theme.name} ${size.cols}x${size.rows}`,
+                signal: ctx?.signal,
+              })
+              if (shot.ok) {
+                row.screenshot = shotAbs
+                if (goldenBefore) {
+                  const afterBytes = fs.readFileSync(shotAbs)
+                  row.golden_match = afterBytes.equals(goldenBefore)
+                  if (!row.golden_match) row.ok = false
+                }
+              } else {
+                row.screenshot_error = shot.error ?? "screenshot gagal"
+              }
+            }
+            rowsOut.push(row)
+          } catch (err) {
+            row.ok = false
+            row.error = (err as Error).message
+            failures++
+            rowsOut.push(row)
+          } finally {
+            if (session) {
+              try {
+                await tuiCapture({ session, stop: true }, ctx)
+              } catch {}
+            }
+          }
+        }
+      }
+    }
+    return jsonResult({ ok: failures === 0, cells: rowsOut.length, failures, rows: rowsOut })
   }
 
   const tuiThemeAudit = async (input: any) => {
@@ -1636,39 +1876,104 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, thresholds: { pass: 4.5, warn: 3.0 }, themes: results })
   }
 
-  const benchTool = async (input: any, ctx: any) => {
+  const validateBenchInput = (
+    input: any,
+  ): { pattern: string; pkg: string; count: number; timeoutMs: number } | { error: string } => {
     const pattern = typeof input?.pattern === "string" && input.pattern.trim() ? input.pattern.trim() : "."
     const pkg = typeof input?.pkg === "string" && input.pkg.trim() ? input.pkg.trim() : "./..."
     // pkg harus pola paket Go murni — nilai berawalan "-" ditolak
-    // supaya tidak bisa menyusup sebagai flag go test tambahan
-    // (mis. -exec) yang mengeksekusi perintah lain.
+    // supaya tidak bisa menyusup sebagai flag go test tambahan (mis. -exec).
     const pkgValid =
       (/^\.{1,2}\/[A-Za-z0-9_.\/-]*$/.test(pkg) || /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(pkg)) &&
       !pkg.split("/").includes("..")
     if (pattern.length > 200 || /\s/.test(pattern) || pattern.startsWith("-") || !pkgValid) {
-      return jsonResult({
-        ok: false,
-        rows: [],
-        error: "pattern/pkg tidak valid (pattern maks. 200 karakter tanpa spasi dan tidak diawali '-'; pkg harus pola paket Go seperti ./... atau ./cmd/app)",
-      })
+      return {
+        error:
+          "pattern/pkg tidak valid (pattern maks. 200 karakter tanpa spasi dan tidak diawali '-'; pkg harus pola paket Go seperti ./... atau ./cmd/app)",
+      }
     }
-    // Minimal 5 sampel: ns/op Termux sangat berisik antar-run, median
-    // dari sampel kecil tidak menstabilkan apa pun.
+    // Minimal 5 sampel: ns/op Termux sangat berisik antar-run.
     const count = Math.max(5, clampInt(input?.count, 5, 1, 10) ?? 5)
     const timeoutMs = clampInt(input?.timeoutMs, 180000, 10000, 600000) ?? 180000
+    return { pattern, pkg, count, timeoutMs }
+  }
+
+  const runBenchmarks = async (
+    cwd: string,
+    opts: { pattern: string; pkg: string; count: number; timeoutMs: number; signal?: AbortSignal; profile?: boolean },
+  ): Promise<
+    | { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[] }
+    | { ok: false; error: string }
+  > => {
     const r = await runCommand({
-      root,
+      root: cwd,
       program: "go",
-      args: ["test", "-run", "^$", "-bench", pattern, "-benchmem", `-count=${count}`, pkg],
-      timeoutMs,
-      signal: ctx?.signal,
+      args: ["test", "-run", "^$", "-bench", opts.pattern, "-benchmem", `-count=${opts.count}`, opts.pkg],
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
       maxOutputChars: 1000000,
     })
-    if (r.spawnError) return jsonResult({ ok: false, rows: [], error: `go tidak bisa dijalankan: ${r.spawnError}` })
+    if (r.spawnError) return { ok: false, error: `go tidak bisa dijalankan: ${r.spawnError}` }
     const rows = aggregateBenchmarks(parseBenchmarkOutput(r.output))
-    const tail = r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
+    if (r.code !== 0 || rows.length === 0) {
+      const tail = r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
+      return { ok: false, error: `go test -bench keluar dengan exit ${r.code}${tail ? ` — ${tail}` : ""}` }
+    }
+    const out: { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[] } = { ok: true, rows }
+    if (opts.profile) {
+      const profDir = fs.mkdtempSync(path.join(os.tmpdir(), "builder-pprof-"))
+      try {
+        const cpuPath = path.join(profDir, "cpu.prof")
+        const memPath = path.join(profDir, "mem.prof")
+        const pr = await runCommand({
+          root: cwd,
+          program: "go",
+          args: [
+            "test", "-run", "^$", "-bench", opts.pattern, "-benchmem", `-count=1`,
+            `-cpuprofile=${cpuPath}`, `-memprofile=${memPath}`, opts.pkg,
+          ],
+          timeoutMs: opts.timeoutMs,
+          signal: opts.signal,
+          maxOutputChars: 200000,
+        })
+        const topLines = async (prof: string): Promise<string[]> => {
+          const t = await runCommand({
+            root: cwd,
+            program: "go",
+            args: ["tool", "pprof", "-top", "-nodecount=15", prof],
+            timeoutMs: 60000,
+            signal: opts.signal,
+            maxOutputChars: 200000,
+          })
+          if (t.spawnError || t.code !== 0) return []
+          return t.output
+            .split("\n")
+            .filter((l) => /^\s*[\d.]+%/.test(l))
+            .slice(0, 15)
+            .map((l) => l.trim().slice(0, 160))
+        }
+        if (pr.code === 0 && !pr.spawnError) {
+          out.cpuTop = await topLines(cpuPath)
+          out.memTop = await topLines(memPath)
+        }
+      } finally {
+        try {
+          fs.rmSync(profDir, { recursive: true, force: true })
+        } catch {}
+      }
+    }
+    return out
+  }
+
+  const benchTool = async (input: any, ctx: any) => {
+    const valid = validateBenchInput(input)
+    if ("error" in valid) return jsonResult({ ok: false, rows: [], error: valid.error })
+    const { count } = valid
+    const ran = await runBenchmarks(root, { ...valid, signal: ctx?.signal })
+    if (!ran.ok) return jsonResult({ ok: false, rows: [], error: ran.error })
+    const rows = ran.rows
     return jsonResult({
-      ok: r.code === 0 && rows.length > 0,
+      ok: rows.length > 0,
       rows,
       summary: {
         benchmarks: rows.length,
@@ -1682,7 +1987,335 @@ function buildTools(state: State) {
         noisy_benchmarks: rows.filter((r) => r.noisy).map((r) => r.benchmark),
         primary_metric: "allocs_per_op (deterministic) — gate before/after claims on allocations; treat median ns/op with its cv/noisy flag",
       },
-      ...(r.code !== 0 ? { error: `go test -bench keluar dengan exit ${r.code}${tail ? ` — ${tail}` : ""}` } : {}),
+    })
+  }
+
+  const benchCompareTool = async (input: any, ctx: any) => {
+    const valid = validateBenchInput(input)
+    if ("error" in valid) return jsonResult({ ok: false, comparisons: [], error: valid.error })
+    const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const baseRef = strIn(input?.baseRef) || "HEAD~1"
+    const headRef = strIn(input?.headRef) || "HEAD"
+    if (baseRef.startsWith("-") || headRef.startsWith("-") || baseRef.length > 200 || headRef.length > 200) {
+      return jsonResult({ ok: false, comparisons: [], error: "baseRef/headRef tidak valid" })
+    }
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "builder-bench-base-"))
+    const tmpHead = fs.mkdtempSync(path.join(os.tmpdir(), "builder-bench-head-"))
+    const worktrees: string[] = []
+    const cleanupWorktrees = async () => {
+      for (const dir of worktrees) {
+        await runCommand({ root, program: "git", args: ["worktree", "remove", "--force", dir], timeoutMs: 60000, signal: ctx?.signal }).catch(() => {})
+      }
+      for (const dir of [tmpBase, tmpHead]) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true })
+        } catch {}
+      }
+    }
+    try {
+      for (const [dir, ref] of [
+        [tmpBase, baseRef],
+        [tmpHead, headRef],
+      ] as const) {
+        const add = await runCommand({
+          root,
+          program: "git",
+          args: ["worktree", "add", "--detach", dir, ref],
+          timeoutMs: 120000,
+          signal: ctx?.signal,
+          maxOutputChars: 200000,
+        })
+        if (add.spawnError || add.code !== 0) {
+          const tail = add.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 300)
+          return jsonResult({ ok: false, comparisons: [], error: `git worktree add ${ref} gagal${add.spawnError ? ` (${add.spawnError})` : ` (exit ${add.code})`}${tail ? ` — ${tail}` : ""}` })
+        }
+        worktrees.push(dir)
+      }
+      const base = await runBenchmarks(tmpBase, { ...valid, signal: ctx?.signal })
+      if (!base.ok) return jsonResult({ ok: false, comparisons: [], error: `bench base (${baseRef}): ${base.error}` })
+      const head = await runBenchmarks(tmpHead, {
+        ...valid,
+        signal: ctx?.signal,
+        profile: input?.pprof !== false,
+      })
+      if (!head.ok) return jsonResult({ ok: false, comparisons: [], error: `bench head (${headRef}): ${head.error}` })
+
+      const baseByName = new Map(base.rows.map((r) => [r.benchmark, r]))
+      const headByName = new Map(head.rows.map((r) => [r.benchmark, r]))
+      const names = [...new Set([...baseByName.keys(), ...headByName.keys()])].sort()
+      const pctDelta = (before: number, after: number): number => (before === 0 ? 0 : Math.round(((after - before) / before) * 1000) / 10)
+      const comparisons = names.map((name) => {
+        const b = baseByName.get(name)
+        const h = headByName.get(name)
+        if (!b || !h) {
+          return {
+            benchmark: name,
+            present_in_base: Boolean(b),
+            present_in_head: Boolean(h),
+          }
+        }
+        return {
+          benchmark: name,
+          median_ns_per_op_before: b.median_ns_per_op,
+          median_ns_per_op_after: h.median_ns_per_op,
+          median_ns_delta_pct: pctDelta(b.median_ns_per_op, h.median_ns_per_op),
+          cv_before: b.cv,
+          cv_after: h.cv,
+          noisy: b.noisy || h.noisy,
+          bytes_per_op_before: b.bytes_per_op ?? null,
+          bytes_per_op_after: h.bytes_per_op ?? null,
+          allocs_per_op_before: b.allocs_per_op ?? null,
+          allocs_per_op_after: h.allocs_per_op ?? null,
+          allocs_delta: b.allocs_per_op !== undefined && h.allocs_per_op !== undefined ? h.allocs_per_op - b.allocs_per_op : null,
+          allocs_regression: b.allocs_per_op !== undefined && h.allocs_per_op !== undefined && h.allocs_per_op > b.allocs_per_op,
+        }
+      })
+      const regressions = comparisons
+        .filter((c) => "allocs_regression" in c && c.allocs_regression)
+        .map((c) => c.benchmark)
+      return jsonResult({
+        ok: regressions.length === 0,
+        base_ref: baseRef,
+        head_ref: headRef,
+        samples_per_benchmark: valid.count,
+        comparisons,
+        regressions_allocs: regressions,
+        ...(head.cpuTop ? { pprof_cpu_top: head.cpuTop } : {}),
+        ...(head.memTop ? { pprof_mem_top: head.memTop } : {}),
+        gate: "regression = median allocs/op naik (deterministik); ns/op hanya informatif dengan cv/noisy",
+      })
+    } finally {
+      await cleanupWorktrees()
+    }
+  }
+
+  const backtestSweepTool = async (input: any, ctx: any) => {
+    const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const symbolsRaw = Array.isArray(input?.symbols) ? input.symbols : []
+    const symbols = symbolsRaw.filter((s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9./-]+$/.test(s.trim()))
+    if (!symbols.length || symbols.length > 20 || symbolsRaw.length !== symbols.length) {
+      return jsonResult({ ok: false, rows: [], error: "symbols wajib berupa 1-20 string pasangan valid (mis. BNB/IDR)" })
+    }
+    const gridRaw = (input?.grid ?? {}) as Record<string, unknown>
+    if (!gridRaw || typeof gridRaw !== "object" || Array.isArray(gridRaw)) {
+      return jsonResult({ ok: false, rows: [], error: "grid harus objek {path.config: [nilai,...]}" })
+    }
+    const gridEntries: { path: string[]; values: (string | number | boolean)[] }[] = []
+    for (const [pathKey, values] of Object.entries(gridRaw)) {
+      const segments = pathKey.split(".")
+      if (!segments.every((s) => /^[A-Za-z0-9_]+$/.test(s)) || segments.length > 6) {
+        return jsonResult({ ok: false, rows: [], error: `path grid tidak valid: ${pathKey}` })
+      }
+      if (!Array.isArray(values) || !values.length || values.length > 5 || !values.every((v) => ["string", "number", "boolean"].includes(typeof v))) {
+        return jsonResult({ ok: false, rows: [], error: `nilai grid ${pathKey} harus array 1-5 skalar` })
+      }
+      gridEntries.push({ path: segments, values: values as (string | number | boolean)[] })
+    }
+    if (gridEntries.length > 6) return jsonResult({ ok: false, rows: [], error: "grid maks. 6 dimensi" })
+    type FeeScenario = { name: string; buyFeeRate: number; sellFeeRate: number }
+    let feeScenarios: FeeScenario[] = [{ name: "base", buyFeeRate: 0, sellFeeRate: 0 }]
+    if (input?.feeScenarios !== undefined) {
+      if (!Array.isArray(input.feeScenarios) || !input.feeScenarios.length || input.feeScenarios.length > 4) {
+        return jsonResult({ ok: false, rows: [], error: "feeScenarios harus array 1-4 entri {name, buyFeeRate, sellFeeRate}" })
+      }
+      feeScenarios = []
+      for (const f of input.feeScenarios as Record<string, unknown>[]) {
+        const name = strIn(f?.name)
+        const buy = typeof f?.buyFeeRate === "number" && Number.isFinite(f.buyFeeRate) ? f.buyFeeRate : NaN
+        const sell = typeof f?.sellFeeRate === "number" && Number.isFinite(f.sellFeeRate) ? f.sellFeeRate : NaN
+        if (!name || !(buy >= 0 && buy <= 0.1) || !(sell >= 0 && sell <= 0.1)) {
+          return jsonResult({ ok: false, rows: [], error: "feeScenarios: name wajib, buy/sellFeeRate 0..0.1" })
+        }
+        feeScenarios.push({ name, buyFeeRate: buy, sellFeeRate: sell })
+      }
+    }
+    // Kombinasi grid (kartesian), dibatasi total baris akhir.
+    let combos: Record<string, string | number | boolean>[] = [{}]
+    for (const entry of gridEntries) {
+      const next: Record<string, string | number | boolean>[] = []
+      for (const combo of combos) {
+        for (const v of entry.values) next.push({ ...combo, [entry.path.join(".")]: v })
+      }
+      combos = next
+    }
+    const totalRowsEstimate = combos.length * symbols.length * feeScenarios.length
+    if (combos.length > 64 || totalRowsEstimate > 256) {
+      return jsonResult({ ok: false, rows: [], error: `sweep terlalu besar: ${combos.length} kombinasi x ${symbols.length} simbol x ${feeScenarios.length} fee = ${totalRowsEstimate} baris (maks. 256)` })
+    }
+    const configRel = strIn(input?.configPath) || "config.json"
+    const resolvedConfig = resolveInsideProject(root, configRel)
+    if (!resolvedConfig.ok) return jsonResult({ ok: false, rows: [], error: `configPath tidak valid: ${configRel}` })
+    let baseConfig: Record<string, unknown>
+    try {
+      baseConfig = JSON.parse(fs.readFileSync(resolvedConfig.abs, "utf8")) as Record<string, unknown>
+    } catch (err) {
+      return jsonResult({ ok: false, rows: [], error: `config tidak bisa dibaca: ${(err as Error).message}` })
+    }
+    const sweepDir = fs.mkdtempSync(path.join(os.tmpdir(), "builder-sweep-"))
+    const rows: Record<string, unknown>[] = []
+    const errors: string[] = []
+    const medianNums = (vals: number[]): number => {
+      if (!vals.length) return 0
+      const sorted = [...vals].sort((a, b) => a - b)
+      const mid = Math.floor(sorted.length / 2)
+      return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+    }
+    const statsOf = (rets: number[]): { trades: number; winrate_pct: number; median_return_pct: number; avg_return_pct: number } => ({
+      trades: rets.length,
+      winrate_pct: rets.length ? Math.round((rets.filter((x) => x > 0).length / rets.length) * 1000) / 10 : 0,
+      median_return_pct: Math.round(medianNums(rets) * 100) / 100,
+      avg_return_pct: rets.length ? Math.round((rets.reduce((a, b) => a + b, 0) / rets.length) * 100) / 100 : 0,
+    })
+    try {
+      const explicitBinary = strIn(input?.binary)
+      let binaryArgv: string[]
+      if (explicitBinary) {
+        const resolvedBin = resolveInsideProject(root, explicitBinary)
+        if (!resolvedBin.ok) return jsonResult({ ok: false, rows: [], error: `binary di luar proyek: ${explicitBinary}` })
+        binaryArgv = [resolvedBin.abs]
+      } else {
+        const packaged = findPackageBinary()
+        if (packaged) {
+          binaryArgv = [packaged]
+        } else if (fs.existsSync(path.join(root, "go.mod"))) {
+          const built = await buildGoBinaryInto(sweepDir, ctx?.signal)
+          if (!built.ok) return jsonResult({ ok: false, rows: [], error: built.error })
+          binaryArgv = [built.bin]
+        } else {
+          return jsonResult({ ok: false, rows: [], error: "tidak ada biner dist/ dan bukan proyek Go untuk build sekali — beri input binary" })
+        }
+      }
+      const timeoutMs = clampInt(input?.timeoutMs, 120000, 10000, 600000) ?? 120000
+      const splitHalf = input?.splitHalf !== false
+      for (const combo of combos) {
+        const cfgCopy = JSON.parse(JSON.stringify(baseConfig)) as Record<string, unknown>
+        for (const [dotted, value] of Object.entries(combo)) {
+          const segments = dotted.split(".")
+          let node: Record<string, unknown> = cfgCopy
+          for (let i = 0; i < segments.length - 1; i++) {
+            const cur = node[segments[i]]
+            if (!cur || typeof cur !== "object" || Array.isArray(cur)) node[segments[i]] = {}
+            node = node[segments[i]] as Record<string, unknown>
+          }
+          node[segments[segments.length - 1]] = value
+        }
+        const tmpConfig = path.join(sweepDir, "config.json")
+        fs.writeFileSync(tmpConfig, JSON.stringify(cfgCopy, null, 2) + "\n", "utf8")
+        for (const symbol of symbols) {
+          const r = await runCommand({
+            root,
+            program: binaryArgv[0],
+            args: [...binaryArgv.slice(1), "--config", tmpConfig, "--backtest", symbol, "--json"],
+            timeoutMs,
+            signal: ctx?.signal,
+            maxOutputChars: 4000000,
+          })
+          if (r.spawnError || r.code !== 0) {
+            const tail = r.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 250)
+            errors.push(`${symbol} ${JSON.stringify(combo)}: gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""}`)
+            continue
+          }
+          let result: any
+          try {
+            const start = r.output.indexOf("{")
+            const end = r.output.lastIndexOf("}")
+            result = JSON.parse(r.output.slice(start, end + 1))
+          } catch {
+            errors.push(`${symbol} ${JSON.stringify(combo)}: output bukan JSON result yang bisa diparse`)
+            continue
+          }
+          const trades: any[] = Array.isArray(result.trades) ? result.trades : []
+          const summary: any = result.summary ?? {}
+          const grossRets = trades.map((t) => (typeof t.return_pct === "number" ? t.return_pct : 0))
+          let halves: { half1: ReturnType<typeof statsOf>; half2: ReturnType<typeof statsOf>; overfit_risk: boolean } | undefined
+          if (splitHalf && typeof result.from === "string" && typeof result.to === "string") {
+            const fromMs = Date.parse(result.from)
+            const toMs = Date.parse(result.to)
+            if (Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs) {
+              const mid = new Date(fromMs + (toMs - fromMs) / 2).toISOString().slice(0, 10)
+              const h1 = trades.filter((t) => String(t.entry_date ?? "") < mid).map((t) => (typeof t.return_pct === "number" ? t.return_pct : 0))
+              const h2 = trades.filter((t) => String(t.entry_date ?? "") >= mid).map((t) => (typeof t.return_pct === "number" ? t.return_pct : 0))
+              const s1 = statsOf(h1)
+              const s2 = statsOf(h2)
+              const signFlip =
+                (s1.median_return_pct > 0 && s2.median_return_pct < 0) || (s1.median_return_pct < 0 && s2.median_return_pct > 0)
+              halves = {
+                half1: s1,
+                half2: s2,
+                overfit_risk: grossRets.length >= 6 && (signFlip || s1.trades < 3 || s2.trades < 3),
+              }
+            }
+          }
+          for (const fee of feeScenarios) {
+            const isZeroFee = fee.buyFeeRate === 0 && fee.sellFeeRate === 0
+            const netRets = grossRets.map((g) => ((1 + g / 100) * (1 - fee.buyFeeRate) * (1 - fee.sellFeeRate) - 1) * 100)
+            const stats = isZeroFee
+              ? {
+                  trades: typeof summary.trades === "number" ? summary.trades : grossRets.length,
+                  winrate_pct: typeof summary.win_rate_pct === "number" ? summary.win_rate_pct : statsOf(grossRets).winrate_pct,
+                  median_return_pct: typeof summary.median_return_pct === "number" ? summary.median_return_pct : statsOf(grossRets).median_return_pct,
+                  avg_return_pct: typeof summary.avg_return_pct === "number" ? summary.avg_return_pct : statsOf(grossRets).avg_return_pct,
+                }
+              : statsOf(netRets)
+            rows.push({
+              symbol,
+              params: combo,
+              fee_scenario: fee.name,
+              trades: stats.trades,
+              small_sample: stats.trades < 30,
+              winrate_pct: stats.winrate_pct,
+              median_return_pct: stats.median_return_pct,
+              avg_return_pct: stats.avg_return_pct,
+              tp1_hit_rate_pct: typeof summary.tp1_hit_rate_pct === "number" ? summary.tp1_hit_rate_pct : null,
+              invalidations: typeof summary.invalidations === "number" ? summary.invalidations : null,
+              ...(halves ? { half1: halves.half1, half2: halves.half2, overfit_risk: halves.overfit_risk } : {}),
+            })
+          }
+        }
+      }
+    } finally {
+      try {
+        fs.rmSync(sweepDir, { recursive: true, force: true })
+      } catch {}
+    }
+    let outFileAbs: string | undefined
+    if (typeof input?.outFile === "string" && input.outFile.trim()) {
+      const resolvedOut = resolveInsideProject(root, input.outFile.trim())
+      if (!resolvedOut.ok) return jsonResult({ ok: false, rows, error: `outFile di luar proyek: ${input.outFile}` })
+      outFileAbs = resolvedOut.abs
+      fs.mkdirSync(path.dirname(outFileAbs), { recursive: true })
+      if (outFileAbs.toLowerCase().endsWith(".csv")) {
+        const esc = (v: unknown): string => `"${String(v ?? "").replace(/"/g, '""')}"`
+        const header = ["symbol", "fee_scenario", "params", "trades", "winrate_pct", "median_return_pct", "avg_return_pct", "tp1_hit_rate_pct", "invalidations", "half1_median", "half2_median", "overfit_risk"]
+        const body = rows.map((r) =>
+          [
+            r.symbol,
+            r.fee_scenario,
+            JSON.stringify(r.params),
+            r.trades,
+            r.winrate_pct,
+            r.median_return_pct,
+            r.avg_return_pct,
+            r.tp1_hit_rate_pct ?? "",
+            r.invalidations ?? "",
+            (r.half1 as { median_return_pct?: number } | undefined)?.median_return_pct ?? "",
+            (r.half2 as { median_return_pct?: number } | undefined)?.median_return_pct ?? "",
+            r.overfit_risk ?? "",
+          ]
+            .map(esc)
+            .join(","),
+        )
+        fs.writeFileSync(outFileAbs, [header.join(","), ...body].join("\n") + "\n", "utf8")
+      } else {
+        fs.writeFileSync(outFileAbs, JSON.stringify({ rows, errors }, null, 2) + "\n", "utf8")
+      }
+    }
+    return jsonResult({
+      ok: errors.length === 0 && rows.length > 0,
+      rows,
+      errors,
+      ...(outFileAbs ? { out_file: outFileAbs } : {}),
+      ...(errors.length ? { error: `${errors.length} run gagal (lihat errors[])` } : {}),
     })
   }
 
@@ -1694,7 +2327,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, bench: benchTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool,
   }
 }
 
@@ -2643,6 +3276,164 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.bench,
+      })
+      editor.add({
+        name: "bench_compare",
+        description:
+          "Compare Go benchmarks between two refs (default HEAD~1 vs HEAD) in isolated git worktrees with identical sample counts: benchstat-style median ns/op deltas with CV/noisy flags, median B/op and allocs/op deltas, and a deterministic allocation-regression gate. Optionally includes top-15 pprof functions (self/total) for CPU and memory from the head run.",
+        input: {
+          type: "object",
+          properties: {
+            baseRef: { type: "string", description: "Base git ref (default HEAD~1)" },
+            headRef: { type: "string", description: "Head git ref (default HEAD)" },
+            pattern: { type: "string", description: "Benchmark regex (default: .)" },
+            pkg: { type: "string", description: "Package pattern (default: ./...)" },
+            count: { type: "integer", minimum: 1, maximum: 10, description: "Samples per benchmark, same for both refs (default 5, minimum enforced 5)" },
+            timeoutMs: { type: "integer", minimum: 10000, maximum: 600000 },
+            pprof: { type: "boolean", description: "Collect top-15 cpu/mem pprof functions from the head run (default true)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            base_ref: { type: "string" },
+            head_ref: { type: "string" },
+            samples_per_benchmark: { type: "number" },
+            comparisons: { type: "array", items: { type: "object", additionalProperties: true } },
+            regressions_allocs: { type: "array", items: { type: "string" } },
+            pprof_cpu_top: { type: "array", items: { type: "string" } },
+            pprof_mem_top: { type: "array", items: { type: "string" } },
+            gate: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.benchCompare,
+      })
+      editor.add({
+        name: "backtest_sweep",
+        description:
+          "One-call parameter sweep over a backtest CLI: applies a grid of config overrides (dotted JSON paths) to a temp copy of the project config, runs the latest dist binary (or builds once) with --config <temp> --backtest <SYMBOL> --json per symbol, then returns one compact table — trades, winrate, median/avg return, TP1 rate, invalidations, split-half consistency with an overfit flag, plus optional fee scenarios recomputed per trade. Original config is never modified.",
+        input: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Pairs to sweep, e.g. [\"BNB/IDR\",\"BTC/IDR\"] (max 20)" },
+            grid: { type: "object", additionalProperties: true, description: "Config overrides: dotted path -> scalar values, e.g. {\"signal.zone_pct\":[2,3],\"signal.require_sma200\":[true,false]} (max 6 dims, cartesian cap 64 combos)" },
+            feeScenarios: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  buyFeeRate: { type: "number", minimum: 0, maximum: 0.1 },
+                  sellFeeRate: { type: "number", minimum: 0, maximum: 0.1 },
+                },
+                required: ["name", "buyFeeRate", "sellFeeRate"],
+                additionalProperties: false,
+              },
+              description: "Fee scenarios applied per trade on top of the base run (default: one zero-fee base scenario)",
+            },
+            binary: { type: "string", description: "Executable inside the project (default: latest dist binary, else one-time Go build into temp)" },
+            configPath: { type: "string", description: "Config file inside the project to copy and override (default config.json)" },
+            splitHalf: { type: "boolean", description: "Split trades at the midpoint date and flag overfit risk (default true)" },
+            timeoutMs: { type: "integer", minimum: 10000, maximum: 600000 },
+            outFile: { type: "string", description: "Optional artifact path inside the project (.json or .csv) receiving the full rows" },
+          },
+          required: ["symbols"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            rows: { type: "array", items: { type: "object", additionalProperties: true } },
+            errors: { type: "array", items: { type: "string" } },
+            out_file: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.backtestSweep,
+      })
+      editor.add({
+        name: "tui_matrix",
+        description:
+          "Run a theme x size x scenario matrix over live TUI sessions in one call: per cell it starts the app (sandboxed, with theme env/config patch when given), applies optional key/mouse scenarios, audits the result for width overflow, counts ANSI bytes, and optionally screenshots (with golden-file byte comparison). Reports one compact row per cell and fails clearly on any overflow.",
+        input: {
+          type: "object",
+          properties: {
+            command: { type: "array", items: { type: "string" }, description: "Command argv per cell (default: go run / script detection like tui_capture)" },
+            themes: {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      env: { type: "object", additionalProperties: { type: "string" } },
+                      configPatch: { type: "object", additionalProperties: true, description: "Dotted-path overrides applied to the sandboxed config.json copy, e.g. {\"theme\":\"aurora\"}" },
+                    },
+                    required: ["name"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+              description: "Themes to try (default: one unnamed run)",
+            },
+            sizes: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { cols: { type: "integer", minimum: 20, maximum: 500 }, rows: { type: "integer", minimum: 10, maximum: 300 } },
+                additionalProperties: false,
+              },
+              description: "Terminal sizes (default 80x24)",
+            },
+            scenarios: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  keys: { type: "array", items: { type: "object", additionalProperties: true } },
+                  mouse: { type: "object", additionalProperties: true },
+                  waitFor: { type: "string" },
+                },
+                additionalProperties: false,
+              },
+              description: "Key/mouse scenarios applied per cell (default: one empty scenario)",
+            },
+            env: { type: "object", additionalProperties: { type: "string" }, description: "Base env merged under each theme's env" },
+            sandbox: { type: "boolean", description: "Force sandboxing for every cell (theme configPatch implies it)" },
+            sandboxFiles: { type: "array", items: { type: "string" } },
+            waitMs: { type: "integer", minimum: 100, maximum: 30000 },
+            screenshot: { type: "boolean", description: "Also render a PNG per cell (to goldenDir as <theme>-<cols>x<rows>-<n>.png, else temp)" },
+            goldenDir: { type: "string", description: "Project-relative dir for golden PNGs (existing files are compared byte-for-byte, then overwritten)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            cells: { type: "number" },
+            failures: { type: "number" },
+            rows: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiMatrix,
       })
     })
 
