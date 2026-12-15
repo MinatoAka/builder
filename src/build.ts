@@ -20,6 +20,89 @@ export interface CommandRunResult {
   spawnError?: string
 }
 
+export interface BenchSample {
+  benchmark: string
+  iterations: number
+  ns_per_op: number
+  bytes_per_op?: number
+  allocs_per_op?: number
+}
+
+export interface BenchAggregate {
+  benchmark: string
+  samples: number
+  /** Median ns/op (juga diekspos sebagai ns_per_op untuk kompatibilitas). */
+  ns_per_op: number
+  median_ns_per_op: number
+  min_ns_per_op: number
+  mean_ns_per_op: number
+  /** Koefisien variasi ns/op (std populasi / mean); noisy bila > 0.30. */
+  cv: number
+  noisy: boolean
+  bytes_per_op?: number
+  allocs_per_op?: number
+}
+
+/** Parse baris benchmark `go test -bench` ("Name-8  1234  56.7 ns/op ..."). */
+export function parseBenchmarkOutput(output: string): BenchSample[] {
+  const rows: BenchSample[] = []
+  for (const line of output.split("\n")) {
+    const m = line.match(/^(\S+?)(?:-\d+)?\s+(\d+)\s+([\d.]+)\s+ns\/op(?:\s+([\d.]+)\s+B\/op)?(?:\s+(\d+)\s+allocs\/op)?/)
+    if (!m) continue
+    rows.push({
+      benchmark: m[1],
+      iterations: Number(m[2]),
+      ns_per_op: Number(m[3]),
+      ...(m[4] !== undefined ? { bytes_per_op: Number(m[4]) } : {}),
+      ...(m[5] !== undefined ? { allocs_per_op: Number(m[5]) } : {}),
+    })
+  }
+  return rows
+}
+
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/**
+ * Agregasi sampel bench per benchmark: median/min/mean ns/op + CV.
+ * ns/op di Termux/device sibuk sangat berisik antar-run — median dari
+ * >=5 sampel dan flag noisy (CV > 30%) jauh lebih bisa dipegang, dan
+ * B/op + allocs/op (deterministik) tetap tersedia sebagai metrik utama.
+ */
+export function aggregateBenchmarks(samples: BenchSample[]): BenchAggregate[] {
+  const groups = new Map<string, BenchSample[]>()
+  for (const s of samples) {
+    if (!groups.has(s.benchmark)) groups.set(s.benchmark, [])
+    groups.get(s.benchmark)!.push(s)
+  }
+  const out: BenchAggregate[] = []
+  for (const [benchmark, group] of groups) {
+    const nsValues = group.map((g) => g.ns_per_op)
+    const mean = nsValues.reduce((a, b) => a + b, 0) / nsValues.length
+    const variance = nsValues.reduce((a, b) => a + (b - mean) ** 2, 0) / nsValues.length
+    const cv = mean > 0 ? Math.sqrt(variance) / mean : 0
+    const bytes = group.flatMap((g) => (g.bytes_per_op !== undefined ? [g.bytes_per_op] : []))
+    const allocs = group.flatMap((g) => (g.allocs_per_op !== undefined ? [g.allocs_per_op] : []))
+    const median = medianOf(nsValues)
+    out.push({
+      benchmark,
+      samples: group.length,
+      ns_per_op: median,
+      median_ns_per_op: median,
+      min_ns_per_op: Math.min(...nsValues),
+      mean_ns_per_op: mean,
+      cv: Math.round(cv * 1000) / 1000,
+      noisy: cv > 0.3,
+      ...(bytes.length ? { bytes_per_op: medianOf(bytes) } : {}),
+      ...(allocs.length ? { allocs_per_op: medianOf(allocs) } : {}),
+    })
+  }
+  return out.sort((a, b) => a.median_ns_per_op - b.median_ns_per_op)
+}
+
 const DEFAULT_OUTPUT_CHARS = 32000
 const HEAD_CHARS = 8000
 

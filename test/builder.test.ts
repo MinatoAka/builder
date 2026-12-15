@@ -14,7 +14,7 @@ import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
 import { parseGoMod, parseGoOutdated, parseNpmAudit } from "../src/deps.ts"
 import { findConfigPort } from "../src/preview.ts"
 import { listProjectFiles } from "../src/files.ts"
-import { detectApkCommand, detectWebOutDir, findApk, runCommand } from "../src/build.ts"
+import { aggregateBenchmarks, detectApkCommand, detectWebOutDir, findApk, parseBenchmarkOutput, runCommand } from "../src/build.ts"
 import { validateXml } from "../src/svg.ts"
 import { checkPainter } from "../src/painter.ts"
 import { cleanProject } from "../src/clean.ts"
@@ -1949,6 +1949,37 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("aggregateBenchmarks: median dari sampel berisik + flag noisy CV>30%", () => {
+    const samples = parseBenchmarkOutput(
+      [
+        "BenchmarkFrame-8  1000  1600000 ns/op  4406 B/op  1054 allocs/op",
+        "BenchmarkFrame-8  1000  7700000 ns/op  4406 B/op  1054 allocs/op",
+        "BenchmarkFrame-8  1000  2000000 ns/op  4406 B/op  1054 allocs/op",
+        "BenchmarkFrame-8  1000  2100000 ns/op  4406 B/op  1054 allocs/op",
+        "BenchmarkFrame-8  1000  1900000 ns/op  4406 B/op  1054 allocs/op",
+        "BenchmarkStabil-8  1000  500 ns/op  100 B/op  2 allocs/op",
+        "BenchmarkStabil-8  1000  510 ns/op  100 B/op  2 allocs/op",
+        "BenchmarkStabil-8  1000  490 ns/op  100 B/op  2 allocs/op",
+        "BenchmarkStabil-8  1000  505 ns/op  100 B/op  2 allocs/op",
+        "BenchmarkStabil-8  1000  495 ns/op  100 B/op  2 allocs/op",
+      ].join("\n"),
+    )
+    assert.equal(samples.length, 10)
+    const rows = aggregateBenchmarks(samples)
+    assert.equal(rows.length, 2)
+    const frame = rows.find((r) => r.benchmark === "BenchmarkFrame")!
+    assert.equal(frame.samples, 5)
+    assert.equal(frame.median_ns_per_op, 2000000)
+    assert.equal(frame.min_ns_per_op, 1600000)
+    assert.equal(frame.allocs_per_op, 1054)
+    assert.equal(frame.noisy, true)
+    const stabil = rows.find((r) => r.benchmark === "BenchmarkStabil")!
+    assert.equal(stabil.median_ns_per_op, 500)
+    assert.equal(stabil.noisy, false)
+    // Terurut median tercepat dulu.
+    assert.equal(rows[0].benchmark, "BenchmarkStabil")
+  })
+
   test("builder_bench merangkum ns/op dari go test -bench (atau jujur tanpa Go)", async () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "go.mod"), "module example.com/bench\n\ngo 1.22\n")
@@ -1974,7 +2005,11 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.equal(parsed.rows.length, 1)
     assert.match(parsed.rows[0].benchmark, /BenchmarkRingkas/)
     assert.ok(parsed.rows[0].ns_per_op > 0)
+    assert.ok(parsed.rows[0].samples >= 5, JSON.stringify(parsed.rows[0]))
+    assert.ok(parsed.rows[0].median_ns_per_op > 0)
+    assert.equal(typeof parsed.rows[0].noisy, "boolean")
     assert.equal(parsed.summary.benchmarks, 1)
+    assert.equal(parsed.summary.samples_per_benchmark, 5)
 
     // pkg berawalan "-" tidak boleh menyusup jadi flag go test (-exec).
     const pwn = path.join(root, "pwned")

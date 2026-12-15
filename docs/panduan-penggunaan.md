@@ -727,10 +727,15 @@ lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
   nama→palet langsung).
 - **`builder_bench`** `{pattern?, pkg?, count?, timeoutMs?}` →
   `{ok, rows, summary}` — menjalankan `go test -bench` terdaftar
-  dan merangkumnya ringkas: iterations, ns/op, B/op, allocs/op per
-  benchmark terurut tercepat, plus fastest/slowest. Untuk profil
-  frame TUI (mis. redraw per frame animasi) tanpa membaca log
-  mentah panjang.
+  dengan sampel minimal 5 run per benchmark, lalu mengagregasi per
+  benchmark: median/min/mean ns/op, CV dengan flag `noisy`
+  (CV > 30%), serta median B/op + allocs/op sebagai metrik utama
+  yang deterministik. ringkasan menyertakan fastest/slowest,
+  `least_allocations`, dan daftar benchmark noisy. Klaim
+  sebelum/sesudah seharusnya digate angka alokasi, bukan satu
+  kali jalan ns/op — di Termux ns/op bisa berisik 1,6–7,7 ms untuk
+  frame yang sama. Untuk profil frame TUI (mis. redraw per frame
+  animasi) tanpa membaca log mentah panjang.
 - **Env deterministik & resize**: `tui_capture` menerima `env`
   (objek `{KEY:"value"}`) yang diteruskan ke proses pane — mis.
   `{"NO_COLOR":"1"}` atau `{"TERM":"xterm-256color","COLORTERM":""}`

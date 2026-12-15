@@ -8,7 +8,17 @@ import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.
 import { resolveInsideProject } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { detectPackageManager, ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
-import { detectApkCommand, detectWebOutDir, directorySizeBytes, findApk, pickExistingOutDir, runCommand, type ApkType } from "./build.ts"
+import {
+  aggregateBenchmarks,
+  detectApkCommand,
+  detectWebOutDir,
+  directorySizeBytes,
+  findApk,
+  parseBenchmarkOutput,
+  pickExistingOutDir,
+  runCommand,
+  type ApkType,
+} from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
 import { inspectApk, inspectApkSecurity } from "./apk.ts"
 import { auditWebRemote, scanSecrets, scanWebSecurityStatic } from "./security.ts"
@@ -1642,7 +1652,9 @@ function buildTools(state: State) {
         error: "pattern/pkg tidak valid (pattern maks. 200 karakter tanpa spasi dan tidak diawali '-'; pkg harus pola paket Go seperti ./... atau ./cmd/app)",
       })
     }
-    const count = clampInt(input?.count, 1, 1, 10) ?? 1
+    // Minimal 5 sampel: ns/op Termux sangat berisik antar-run, median
+    // dari sampel kecil tidak menstabilkan apa pun.
+    const count = Math.max(5, clampInt(input?.count, 5, 1, 10) ?? 5)
     const timeoutMs = clampInt(input?.timeoutMs, 180000, 10000, 600000) ?? 180000
     const r = await runCommand({
       root,
@@ -1653,27 +1665,22 @@ function buildTools(state: State) {
       maxOutputChars: 1000000,
     })
     if (r.spawnError) return jsonResult({ ok: false, rows: [], error: `go tidak bisa dijalankan: ${r.spawnError}` })
-    const rows: { benchmark: string; iterations: number; ns_per_op: number; bytes_per_op?: number; allocs_per_op?: number }[] = []
-    for (const line of r.output.split("\n")) {
-      const m = line.match(/^(\S+?)(?:-\d+)?\s+(\d+)\s+([\d.]+)\s+ns\/op(?:\s+([\d.]+)\s+B\/op)?(?:\s+(\d+)\s+allocs\/op)?/)
-      if (!m) continue
-      rows.push({
-        benchmark: m[1],
-        iterations: Number(m[2]),
-        ns_per_op: Number(m[3]),
-        ...(m[4] !== undefined ? { bytes_per_op: Number(m[4]) } : {}),
-        ...(m[5] !== undefined ? { allocs_per_op: Number(m[5]) } : {}),
-      })
-    }
-    rows.sort((a, b) => a.ns_per_op - b.ns_per_op)
+    const rows = aggregateBenchmarks(parseBenchmarkOutput(r.output))
     const tail = r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
     return jsonResult({
       ok: r.code === 0 && rows.length > 0,
       rows,
       summary: {
         benchmarks: rows.length,
+        samples_per_benchmark: count,
         fastest: rows[0] ?? null,
         slowest: rows[rows.length - 1] ?? null,
+        least_allocations: rows.reduce<typeof rows[0] | null>(
+          (best, row) => (row.allocs_per_op !== undefined && (!best || row.allocs_per_op < (best.allocs_per_op ?? Infinity)) ? row : best),
+          null,
+        ),
+        noisy_benchmarks: rows.filter((r) => r.noisy).map((r) => r.benchmark),
+        primary_metric: "allocs_per_op (deterministic) — gate before/after claims on allocations; treat median ns/op with its cv/noisy flag",
       },
       ...(r.code !== 0 ? { error: `go test -bench keluar dengan exit ${r.code}${tail ? ` — ${tail}` : ""}` } : {}),
     })
@@ -2612,13 +2619,13 @@ export default Plugin.define({
       editor.add({
         name: "bench",
         description:
-          "Run registered Go benchmarks (go test -bench -benchmem) and return a compact sorted summary: per-benchmark iterations, ns/op, B/op, allocs/op plus fastest/slowest. For spotting TUI frame-cost regressions.",
+          "Run registered Go benchmarks (go test -bench -benchmem) with at least 5 samples and return per-benchmark aggregates: median/min/mean ns/op, CV with a noisy flag (CV>30%), and median B/op + allocs/op (the deterministic primary metric). For spotting TUI frame-cost regressions on noisy devices.",
         input: {
           type: "object",
           properties: {
             pattern: { type: "string", description: "Benchmark regex (default: .)" },
             pkg: { type: "string", description: "Package pattern (default: ./...)" },
-            count: { type: "integer", minimum: 1, maximum: 10 },
+            count: { type: "integer", minimum: 1, maximum: 10, description: "Samples per benchmark (default 5, minimum enforced 5)" },
             timeoutMs: { type: "integer", minimum: 10000, maximum: 600000 },
           },
           additionalProperties: false,
