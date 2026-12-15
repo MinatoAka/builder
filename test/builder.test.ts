@@ -2059,7 +2059,7 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     git("commit", "-m", "head: prealloc")
 
     const { call } = await loadPlugin(root)
-    const { parsed } = await call("builder_bench_compare", { pattern: "Toy", pprof: false, timeoutMs: 300000 })
+    const { parsed } = await call("builder_bench_compare", { pattern: "Toy", pprof: true, timeoutMs: 300000 })
     assert.equal(parsed.ok, true, JSON.stringify(parsed))
     assert.equal(parsed.base_ref, "HEAD~1")
     const cmp = parsed.comparisons.find((c: any) => c.benchmark === "BenchmarkToy")
@@ -2067,6 +2067,8 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.ok(cmp.allocs_per_op_after < cmp.allocs_per_op_before, JSON.stringify(cmp))
     assert.equal(cmp.allocs_regression, false)
     assert.equal(parsed.regressions_allocs.length, 0)
+    assert.ok((parsed.pprof_cpu_top?.length ?? 0) > 0, JSON.stringify(parsed.pprof_errors))
+    assert.ok((parsed.pprof_mem_top?.length ?? 0) > 0, JSON.stringify(parsed.pprof_errors))
     // Worktree dan direktori temp sudah dibersihkan.
     const worktrees = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
     assert.equal(worktrees.trim().split("\n").filter((l) => l.startsWith("worktree ")).length, 1)
@@ -2151,6 +2153,37 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(wide.ok, true, JSON.stringify(wide))
       assert.ok(wide.ansi_bytes > 0)
       assert.equal(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")).theme, "dark")
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("tui_matrix: app yang mati di start pertama di-retry, bukan gagal selamanya", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "flaky.js")
+    fs.writeFileSync(
+      script,
+      [
+        'const fs = require("fs");',
+        'if (!fs.existsSync("started.marker")) { fs.writeFileSync("started.marker", "1"); process.exit(3); }',
+        'console.log("READY");',
+        'console.log("X".repeat(90));',
+        "setTimeout(() => {}, 30000);",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed } = await call("builder_tui_matrix", {
+        command: ["node", script],
+        sizes: [{ cols: 40, rows: 10 }],
+      })
+      if (parsed.rows?.[0]?.error && /tmux/.test(parsed.rows[0].error)) return
+      assert.equal(parsed.cells, 1, JSON.stringify(parsed))
+      // Retry membuat app hidup di percobaan kedua: baris 90 X di cols 40
+      // terdeteksi overflow, BUKAN error sesi hilang.
+      assert.ok(parsed.rows[0].overflow_issues >= 1, JSON.stringify(parsed.rows[0]))
+      assert.equal(parsed.rows[0].error, undefined)
     } finally {
       cleanup()
     }

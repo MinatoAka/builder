@@ -1734,26 +1734,39 @@ function buildTools(state: State) {
           let session = ""
           try {
             const mergedEnv = { ...(parseEnvInput(input?.env).ok ? (parseEnvInput(input?.env) as { env?: Record<string, string> }).env : undefined), ...theme.env }
-            const startParsed = parseRes(
-              await tuiCapture(
-                {
-                  command: input?.command,
-                  cols: size.cols,
-                  rows: size.rows,
-                  waitMs: input?.waitMs,
-                  waitFor: scenario.waitFor,
-                  color: true,
-                  env: Object.keys(mergedEnv).length ? mergedEnv : undefined,
-                  sandbox: theme.configPatch !== undefined || input?.sandbox === true,
-                  sandboxFiles: input?.sandboxFiles,
-                  sandboxConfigPatch: theme.configPatch,
-                },
-                ctx,
-              ),
-            )
+            // App yang butuh waktu start (compile/fetch pertama) bisa
+            // membuat pane mati sesaat saat capture pertama — retry
+            // start sekali sebelum menyerah, dan beri wait yang lebih
+            // longgar secara default khusus matrix.
+            let startParsed: any
+            for (let attempt = 0; attempt < 2; attempt++) {
+              startParsed = parseRes(
+                await tuiCapture(
+                  {
+                    command: input?.command,
+                    cols: size.cols,
+                    rows: size.rows,
+                    waitMs: input?.waitMs ?? 15000,
+                    waitFor: scenario.waitFor,
+                    color: true,
+                    env: Object.keys(mergedEnv).length ? mergedEnv : undefined,
+                    sandbox: theme.configPatch !== undefined || input?.sandbox === true,
+                    sandboxFiles: input?.sandboxFiles,
+                    sandboxConfigPatch: theme.configPatch,
+                  },
+                  ctx,
+                ),
+              )
+              if (startParsed?.ok) break
+              if (attempt === 0 && /tidak ada lagi|tidak dikenal/.test(String(startParsed?.error ?? ""))) {
+                await new Promise((r) => setTimeout(r, 500))
+                continue
+              }
+              break
+            }
             if (!startParsed?.ok) {
               row.ok = false
-              row.error = String(startParsed?.error ?? "capture awal gagal")
+              row.error = `start: ${String(startParsed?.error ?? "capture awal gagal")}`
               failures++
               rowsOut.push(row)
               continue
@@ -1769,7 +1782,7 @@ function buildTools(state: State) {
               )
               if (!keysParsed?.ok) {
                 row.ok = false
-                row.error = String(keysParsed?.error ?? "keys/mouse gagal")
+                row.error = `keys: ${String(keysParsed?.error ?? "keys/mouse gagal")}`
                 failures++
                 rowsOut.push(row)
                 continue
@@ -1902,7 +1915,7 @@ function buildTools(state: State) {
     cwd: string,
     opts: { pattern: string; pkg: string; count: number; timeoutMs: number; signal?: AbortSignal; profile?: boolean },
   ): Promise<
-    | { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[] }
+    | { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[]; profileErrors?: string[] }
     | { ok: false; error: string }
   > => {
     const r = await runCommand({
@@ -1919,7 +1932,7 @@ function buildTools(state: State) {
       const tail = r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
       return { ok: false, error: `go test -bench keluar dengan exit ${r.code}${tail ? ` — ${tail}` : ""}` }
     }
-    const out: { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[] } = { ok: true, rows }
+    const out: { ok: true; rows: ReturnType<typeof aggregateBenchmarks>; cpuTop?: string[]; memTop?: string[]; profileErrors?: string[] } = { ok: true, rows }
     if (opts.profile) {
       const profDir = fs.mkdtempSync(path.join(os.tmpdir(), "builder-pprof-"))
       try {
@@ -1946,16 +1959,26 @@ function buildTools(state: State) {
             maxOutputChars: 200000,
           })
           if (t.spawnError || t.code !== 0) return []
+          // Format baris -top: kolom pertama DURASI ("1.17s 96.69% ..."),
+          // bukan persen — regex lama yang menuntut % langsung setelah
+          // angka tidak pernah cocok dan selalu menghasilkan [].
           return t.output
             .split("\n")
-            .filter((l) => /^\s*[\d.]+%/.test(l))
+            .filter((l) => /^\s*(?:[\d.]+[A-Za-zµ]*\s+)?[\d.]+%/.test(l) && !l.trim().startsWith("flat"))
             .slice(0, 15)
             .map((l) => l.trim().slice(0, 160))
         }
+        const profileErrors: string[] = []
         if (pr.code === 0 && !pr.spawnError) {
           out.cpuTop = await topLines(cpuPath)
           out.memTop = await topLines(memPath)
+          if (!out.cpuTop.length) profileErrors.push("profil cpu kosong/tidak terbaca (sampel profiling mungkin terlalu singkat)")
+          if (!out.memTop.length) profileErrors.push("profil memori kosong/tidak terbaca")
+        } else {
+          const tail = pr.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 250)
+          profileErrors.push(`run profil gagal${pr.spawnError ? ` (${pr.spawnError})` : ` (exit ${pr.code})`}${tail ? ` — ${tail}` : ""}`)
         }
+        if (profileErrors.length) out.profileErrors = profileErrors
       } finally {
         try {
           fs.rmSync(profDir, { recursive: true, force: true })
@@ -2073,8 +2096,11 @@ function buildTools(state: State) {
       const regressions = comparisons
         .filter((c) => "allocs_regression" in c && c.allocs_regression)
         .map((c) => c.benchmark)
+      const pprofErrors = head.profileErrors ?? []
       return jsonResult({
-        ok: regressions.length === 0,
+        // Profil yang diminta tapi kosong/gagal adalah error eksplisit,
+        // bukan ok:true dengan data kosong diam-diam.
+        ok: regressions.length === 0 && pprofErrors.length === 0,
         base_ref: baseRef,
         head_ref: headRef,
         samples_per_benchmark: valid.count,
@@ -2082,6 +2108,7 @@ function buildTools(state: State) {
         regressions_allocs: regressions,
         ...(head.cpuTop ? { pprof_cpu_top: head.cpuTop } : {}),
         ...(head.memTop ? { pprof_mem_top: head.memTop } : {}),
+        ...(pprofErrors.length ? { pprof_errors: pprofErrors } : {}),
         gate: "regression = median allocs/op naik (deterministik); ns/op hanya informatif dengan cv/noisy",
       })
     } finally {
@@ -3305,6 +3332,7 @@ export default Plugin.define({
             regressions_allocs: { type: "array", items: { type: "string" } },
             pprof_cpu_top: { type: "array", items: { type: "string" } },
             pprof_mem_top: { type: "array", items: { type: "string" } },
+            pprof_errors: { type: "array", items: { type: "string" } },
             gate: { type: "string" },
             error: { type: "string" },
           },
