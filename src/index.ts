@@ -3208,7 +3208,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_capture",
         description:
-          "Start a TUI app in a tmux PTY session (default: go run . when go.mod exists) or re-capture an existing session, and return its screen text. With sandbox:true the app runs in a temp dir containing copies of your config files (default config.json + JS manifests), so persisted preferences never touch the real project; stopping reports sandbox_changed_files. Requires tmux.",
+          "Start a TUI app in tmux PTY (default: go run . if go.mod exists) or re-capture a session; returns screen text. sandbox:true runs in a temp dir with copied configs (config.json + JS manifests) so the real project is untouched; stop reports sandbox_changed_files. Requires tmux.",
         input: {
           type: "object",
           properties: {
@@ -3252,7 +3252,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_keys",
         description:
-          "Send keystrokes (key names like Enter/Down/Tab or literal text) or a mouse event to a builder TUI session, wait, and return the fresh screen. Keys may be {key, repeat, intervalMs} objects; repeats are sent as separate key events. Mouse wheel/click are injected as SGR mouse sequences. On a sandbox session, stop reports sandbox_changed_files.",
+          "Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events). Sandbox stop reports sandbox_changed_files.",
         input: {
           type: "object",
           properties: {
@@ -3330,7 +3330,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_audit",
         description:
-          "Audit a TUI screen (from a live builder session or pasted screen text, ANSI colors welcome) for overflow beyond terminal width, garbled encoding, leftover control chars, empty screens, misaligned box borders, trailing whitespace, and mixed tab/space indent. Returns ANSI color/style stats (fg/bg color counts, bold/dim/italic/underline, truecolor).",
+          "Audit a TUI screen (live session or pasted text, ANSI welcome): width overflow, garbled encoding, leftover control chars, empty screen, misaligned borders, trailing whitespace, mixed tab/space. Returns ANSI color/style stats (fg/bg counts, bold/dim/italic/underline, truecolor).",
         input: {
           type: "object",
           properties: {
@@ -3388,7 +3388,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_gradient",
         description:
-          "Generate gradient-colored text: per-character ANSI truecolor (or 256-color) interpolation across preset/stops/from-to colors, horizontal/vertical/diagonal. Returns the ansi string, its HTML preview (same page as tui_render), and color stats. With language:\"go\" it also returns snippet_go — a dependency-free Go package (tuigradient.Text / PresetText / Gradient) implementing the same gradient for Go TUI apps; paste it into e.g. internal/tuigradient/gradient.go.",
+          "Gradient-color text per character (truecolor/256) from preset/stops/from-to, horizontal|vertical|diagonal. Returns ANSI, HTML preview, color stats. language:\"go\" also returns snippet_go: dependency-free Go package (tuigradient.Text/PresetText/Gradient), e.g. paste to internal/tuigradient/gradient.go.",
         input: {
           type: "object",
           properties: {
@@ -3466,7 +3466,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_theme_audit",
         description:
-          "Audit TUI theme palettes: WCAG contrast ratios for text/accent/muted/up/down/warn against background (status_hint against status_bg when present; gradient endpoints judged by their worst ratio), pass>=4.5/warn>=3 verdicts, plus protanopia/deuteranopia simulation of the semantic up/down/warn trio. Themes come from inline objects, a single palette, or a project JSON file.",
+          "Audit theme palettes: WCAG contrast text/accent/muted/up/down/warn vs background (status_hint vs status_bg; gradients by worst endpoint), verdicts pass>=4.5/warn>=3, protanopia/deuteranopia sim of up/down/warn. Input: inline themes, single palette, or project JSON file.",
         input: {
           type: "object",
           properties: {
@@ -3495,7 +3495,7 @@ export default Plugin.define({
       editor.add({
         name: "bench",
         description:
-          "Run registered Go benchmarks (go test -bench -benchmem) with at least 5 samples and return per-benchmark aggregates: median/min/mean ns/op, CV with a noisy flag (CV>30%), and median B/op + allocs/op (the deterministic primary metric). For spotting TUI frame-cost regressions on noisy devices.",
+          "Run Go benchmarks (go test -bench -benchmem, ≥5 samples) with per-benchmark aggregates: median/min/mean ns/op, CV + noisy flag (CV>30%), median B/op + allocs/op (primary metric). For TUI frame-cost regressions.",
         input: {
           type: "object",
           properties: {
@@ -3523,7 +3523,7 @@ export default Plugin.define({
       editor.add({
         name: "bench_compare",
         description:
-          "Compare Go benchmarks between two refs (default HEAD~1 vs HEAD) in isolated git worktrees with identical sample counts: benchstat-style median ns/op deltas with CV/noisy flags, median B/op and allocs/op deltas, and a deterministic allocation-regression gate. Optionally includes top-15 pprof functions (self/total) for CPU and memory from the head run.",
+          "Compare Go benchmarks between refs (default HEAD~1 vs HEAD) in isolated worktrees, equal samples: benchstat-style median ns/op deltas + CV/noisy, B/op + allocs/op deltas, allocation-regression gate. Optional top-15 pprof (CPU/mem, self/total) from head run.",
         input: {
           type: "object",
           properties: {
@@ -3561,7 +3561,7 @@ export default Plugin.define({
       editor.add({
         name: "backtest_sweep",
         description:
-          "One-call parameter sweep over a backtest CLI: applies a grid of config overrides (dotted JSON paths) to a temp copy of the project config, runs the latest dist binary (or builds once) with --config <temp> --backtest <SYMBOL> --json per symbol, then returns one compact table — trades, winrate, median/avg return, TP1 rate, invalidations, split-half consistency with an overfit flag, plus optional fee scenarios recomputed per trade. Original config is never modified.",
+          "Sweep a backtest CLI over a config grid (dotted paths) on a temp config copy (original untouched): runs latest dist binary (or builds once) per symbol, returns compact table (trades, winrate, median/avg return, TP1 rate, invalidations, split-half + overfit flag, optional fee scenarios).",
         input: {
           type: "object",
           properties: {
@@ -3608,7 +3608,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_matrix",
         description:
-          "Run a theme x size x scenario matrix over live TUI sessions in one call: per cell it starts the app (sandboxed, with theme env/config patch when given), applies optional key/mouse scenarios, audits the result for width overflow, counts ANSI bytes, and optionally screenshots (with golden-file byte comparison). Reports one compact row per cell and fails clearly on any overflow.",
+          "Theme×size×scenario matrix over live TUI sessions: per cell starts app sandboxed (theme env/config patch), applies key/mouse scenarios, audits width overflow, counts ANSI bytes, optional screenshots+golden compare. One row per cell; fails on overflow.",
         input: {
           type: "object",
           properties: {
@@ -3682,7 +3682,7 @@ export default Plugin.define({
       editor.add({
         name: "webfetch",
         description:
-          "Optimized URL fetch for model context with transport controls the built-in webfetch does not expose: retries with backoff on network errors/429/502/503/504, total + per-attempt timeouts, per-host rate limiting, per-session cookie jar, bounded redirects, and a byte cap with truncation flag. On a detected Cloudflare challenge it retries once via headless Chromium (waiting out the JS challenge) — set browserFallback:false to disable. Returns status, final URL, selected headers, and text (markdown/text/html) plus via:direct|browser. GET only; credentials in URL are rejected. No JavaScript is executed for direct fetches (scripts are stripped in conversion).",
+          "GET-only URL fetch optimized for model context: retries+backoff (network/429/502/503/504), total/per-attempt timeouts, per-host rate limit, cookie jar, bounded redirects, byte cap. Cloudflare challenge: one headless-Chromium retry (browserFallback:false disables). Returns status, final URL, headers, text (markdown|text|html) + via:direct|browser. URL credentials rejected; no JS executed (scripts stripped).",
         input: {
           type: "object",
           properties: {
