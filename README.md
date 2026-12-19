@@ -65,7 +65,7 @@ builder/
 │   ├── http.ts                Fetch dengan timeout bersama
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       97 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback)
+├── test/builder.test.ts       100 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
