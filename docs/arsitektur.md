@@ -55,8 +55,8 @@ Root diambil dari `ctx.location.project.canonical`, fallback ke
 Tool inti (`write_file`, `preview`, `screenshot`, `get_errors`,
 `list_files`, `check_painter`, `set_route`, `set_theme`) selalu tampil.
 Grup sisanya — build (`build_web`, `build_apk`), audit (sembilan
-`audit_*`), clean (`builder_clean`), tui (`tui_capture`, `tui_keys`,
-`tui_audit`) — hanya tampil bila grupnya aktif
+`audit_*`), clean (`builder_clean`), tui (delapan `tui_*`) — hanya
+tampil bila grupnya aktif
 per sesi: terdeteksi dari pesan user terakhir di hook `context`
 (`detectBuilderGroups`), sudah pernah terdeteksi sebelumnya di sesi
 yang sama (memori proses + storage plugin), `forceOn: true`, atau

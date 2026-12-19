@@ -1,9 +1,9 @@
 # Troubleshooting Builder
 
-## Tool build/audit/clean tidak terlihat oleh model
+## Tool build/audit/clean/tui tidak terlihat oleh model
 
 Itu perilaku auto-hide per grup (v0.7.0+): tool inti selalu tampil,
-sedangkan grup build/audit/clean hanya muncul setelah niatnya
+sedangkan grup build/audit/clean/tui hanya muncul setelah niatnya
 terdeteksi dari pesanmu (mis. "build production", "audit keamanan",
 "bersihkan cache") dan menempel per sesi. Paksa selalu tampil dengan
 `"forceOn": true` atau `"autoHide": false` di opsi plugin pada

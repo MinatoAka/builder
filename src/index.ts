@@ -71,13 +71,14 @@ export interface BuilderOptions {
   forceOn: boolean
 }
 
-export type BuilderGroup = "build" | "audit" | "clean"
+export type BuilderGroup = "build" | "audit" | "clean" | "tui"
 
 /**
- * Tool inti yang selalu tampil; sisanya per grup niat. Tool TUI
- * termasuk inti yang disengaja: capture/keys/audit terminal itu
- * ringan dan berguna juga untuk proyek kecil — tidak digate ke
- * mode proyek besar seperti build/audit/clean.
+ * Tool inti yang selalu tampil; sisanya per grup niat. Delapan tool
+ * tui_* dulu termasuk inti dengan alasan "ringan" — pengukuran
+ * skema (nama+deskripsi+input) membantahnya: gabungan tui_* adalah
+ * yang terberat (~11,3rb char, >50% beban core). Kini grup "tui"
+ * sendiri, menyala lewat niat terminal/TUI atau /builder-on.
  */
 export const BUILDER_CORE_TOOLS = new Set([
   "builder_write_file",
@@ -88,17 +89,9 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_check_painter",
   "builder_set_route",
   "builder_set_theme",
-  "builder_tui_capture",
-  "builder_tui_keys",
-  "builder_tui_audit",
-  "builder_tui_render",
-  "builder_tui_gradient",
-  "builder_tui_screenshot",
-  "builder_tui_theme_audit",
   "builder_bench",
   "builder_bench_compare",
   "builder_backtest_sweep",
-  "builder_tui_matrix",
   "builder_worktree",
   "builder_webfetch",
 ])
@@ -117,6 +110,16 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_audit_apk_security",
   ],
   clean: ["builder_clean"],
+  tui: [
+    "builder_tui_capture",
+    "builder_tui_keys",
+    "builder_tui_audit",
+    "builder_tui_render",
+    "builder_tui_gradient",
+    "builder_tui_screenshot",
+    "builder_tui_theme_audit",
+    "builder_tui_matrix",
+  ],
 }
 
 // Intent disengaja sempit: hanya operasi berat eksplisit per grup yang
@@ -130,15 +133,18 @@ const AUDIT_INTENT =
   /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b/i
 const CLEAN_INTENT =
   /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache))\b/i
+const TUI_INTENT =
+  /\b(tui|tmux|ansi)\b|\bterminal\b[^.]{0,40}\b(capture|tangkap|screenshot|layar|render|audit|matrix|tema|theme|gradien|gradient)\b|\b(capture|tangkap|screenshot|render|audit|matrix)\b[^.]{0,24}\b(terminal|tui)\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text
-    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan)\b[^,.;]*/gi, "")
-    .replace(/\bnot\s+(build|compile|audit|clean)\b[^,.;]*/gi, "")
+    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui)\b[^,.;]*/gi, "")
+    .replace(/\bnot\s+(build|compile|audit|clean|tui)\b[^,.;]*/gi, "")
   const groups: BuilderGroup[] = []
   if (BUILD_INTENT.test(unnegated)) groups.push("build")
   if (AUDIT_INTENT.test(unnegated)) groups.push("audit")
   if (CLEAN_INTENT.test(unnegated)) groups.push("clean")
+  if (TUI_INTENT.test(unnegated)) groups.push("tui")
   return groups
 }
 
@@ -2582,10 +2588,10 @@ export default Plugin.define({
 
     const tools = buildTools(state)
 
-    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean
+    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean/tui
     // disembunyikan dari request sampai niatnya terdeteksi untuk sesi
     // itu (sticky), forceOn, atau autoHide dimatikan di config.
-    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean"]
+    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean", "tui"]
     const setGroupActive = async (sessionID: string, group: BuilderGroup) => {
       if (!state.activeGroups.has(sessionID)) {
         state.activeGroups.set(sessionID, new Set())
@@ -2654,21 +2660,21 @@ export default Plugin.define({
     }
 
     // Override manual per sesi: /builder-on menyalakan semua grup
-    // berat (build/audit/clean) — dimaksudkan untuk proyek besar.
-    // Tool inti dan TUI selalu tampil tanpa command ini.
+    // (build/audit/clean/tui). Tool inti tetap selalu tampil tanpa
+    // command ini.
     try {
       if (typeof ctx.command?.transform === "function") {
         await ctx.command.transform((editor: any) => {
           editor.add({
             name: "builder-on",
             description:
-              "Aktifkan semua grup berat builder (build/audit/clean) untuk sesi ini — untuk proyek besar. Tool inti dan TUI selalu tersedia tanpa command ini.",
+              "Aktifkan semua grup builder (build/audit/clean/tui) untuk sesi ini. Tool inti selalu tersedia tanpa command ini.",
             execute: async ({ sessionID, prompt, delivery }: any) => {
               await setAllGroupsActive(String(sessionID), true)
               await ctx.session.prompt({
                 ...prompt,
                 sessionID,
-                text: `Mode builder (proyek besar) aktif untuk sesi ini. Semua tool builder_build_*, builder_audit_*, dan builder_clean tersedia.\n${prompt?.text ?? ""}`,
+                text: `Mode builder aktif untuk sesi ini. Semua tool builder_build_*, builder_audit_*, builder_clean, dan builder_tui_* tersedia.\n${prompt?.text ?? ""}`,
                 delivery,
               })
             },
@@ -2676,13 +2682,13 @@ export default Plugin.define({
           editor.add({
             name: "builder-off",
             description:
-              "Matikan lagi grup berat builder untuk sesi ini (build/audit/clean disembunyikan lagi; inti dan TUI tetap tampil)",
+              "Matikan lagi semua grup builder untuk sesi ini (build/audit/clean/tui disembunyikan lagi; tool inti tetap tampil)",
             execute: async ({ sessionID, prompt, delivery }: any) => {
               await setAllGroupsActive(String(sessionID), false)
               await ctx.session.prompt({
                 ...prompt,
                 sessionID,
-                text: `Grup berat builder nonaktif untuk sesi ini. Tool inti dan builder_tui_* tetap tersedia.\n${prompt?.text ?? ""}`,
+                text: `Semua grup builder nonaktif untuk sesi ini. Hanya tool inti yang tetap tersedia.\n${prompt?.text ?? ""}`,
                 delivery,
               })
             },

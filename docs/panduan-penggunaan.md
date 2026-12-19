@@ -54,7 +54,7 @@ terduga di luar kendali plugin.
 
 ### Visibilitas tool (auto-hide per grup)
 
-Tidak semua 20 tool selalu tampil. Tool inti harian selalu terlihat:
+Tidak semua tool selalu tampil. Tool inti harian selalu terlihat:
 `write_file`, `preview`, `screenshot`, `get_errors`, `list_files`,
 `check_painter`, `set_route`, `set_theme`. Sisanya per grup muncul saat
 niatnya terdeteksi dari pesanmu (dan menempel per sesi):
@@ -63,6 +63,7 @@ niatnya terdeteksi dari pesanmu (dan menempel per sesi):
 - **audit** (semua `audit_*`) — kata kunci audit/review/periksa-keamanan/
   performa/deps/secret/kontras/layout/aksesibilitas.
 - **clean** (`builder_clean`) — kata kunci bersih/cache.
+- **tui** (semua `tui_*`) — kata kunci tui/tmux/ansi atau capture terminal.
 
 Di luar itu grup-grup tersebut dicabut dari request model oleh hook
 `context`, jadi skemanya tidak membebani sesi coding biasa. Override:
@@ -616,8 +617,11 @@ Memakai parser manifest yang sama dengan `builder_audit_apk` (tanpa
 
 Untuk proyek CLI/TUI (mis. aplikasi Go berbasis terminal), builder
 punya padanan terminal dari screenshot web — empat tool yang bekerja
-lewat sesi **tmux** asli (PTY sungguhan). Tool TUI selalu tampil
-(ringan, tidak digate ke mode proyek besar seperti build/audit/clean):
+lewat sesi **tmux** asli (PTY sungguhan). Tool TUI termasuk grup
+**tui** yang digate per niat seperti build/audit/clean (skema
+gabungannya terberat di antara semua tool builder — terukur
+~11,3rb karakter nama+deskripsi+input; sebut terminal/TUI di
+pesanmu, atau `/builder-on`, untuk menampilkannya):
 
 - **`builder_tui_capture`** `{command?, session?, cols?, rows?, waitMs?, waitFor?, stop?, color?, sandbox?, sandboxFiles?}` →
   `{ok, session, stopped, cols, rows, lines, screen, screen_ansi?, condition_met?, sandbox_dir?, sandbox_changed_files?}`.

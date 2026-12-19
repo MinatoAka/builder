@@ -130,7 +130,7 @@ describe("auto-hide per grup (context hook)", () => {
     messages: [{ role: "user", content: [{ type: "text", text }] }],
   })
 
-  test("prompt coding biasa menyembunyikan build/audit/clean, inti tetap tampil", async () => {
+  test("prompt coding biasa menyembunyikan build/audit/clean/tui, inti tetap tampil", async () => {
     const { hooks } = await loadPlugin(tempRoot())
     assert.equal(typeof hooks.context, "function")
     const ev: any = mkEvent("s1", "tambahkan fitur login baru")
@@ -140,8 +140,9 @@ describe("auto-hide per grup (context hook)", () => {
     assert.equal(ev.tools.builder_build_web, undefined)
     assert.equal(ev.tools.builder_audit_secrets, undefined)
     assert.equal(ev.tools.builder_clean, undefined)
-    // TUI ringan: selalu tampil, tidak digate ke proyek besar.
-    assert.ok(ev.tools.builder_tui_capture)
+    // TUI kini grup sendiri (skema gabungannya terberat): tersembunyi
+    // sampai niat terminal/TUI terdeteksi di sesi ini.
+    assert.equal(ev.tools.builder_tui_capture, undefined)
     assert.ok(ev.tools.read)
   })
 
@@ -172,6 +173,7 @@ describe("auto-hide per grup (context hook)", () => {
     const other = mkEvent("s2", "tambahkan fitur login baru")
     await hooks.context(other)
     assert.equal(other.tools.builder_build_web, undefined)
+    assert.equal(other.tools.builder_tui_capture, undefined)
   })
 
   test("forceOn dan autoHide:false menampilkan semua grup tanpa deteksi", async () => {
@@ -181,12 +183,14 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(ev1.tools.builder_build_web)
     assert.ok(ev1.tools.builder_audit_secrets)
     assert.ok(ev1.tools.builder_clean)
+    assert.ok(ev1.tools.builder_tui_capture)
 
     const manual = await loadPlugin(tempRoot(), { autoHide: false })
     const ev2: any = mkEvent("s1", "coding biasa")
     if (typeof manual.hooks.context === "function") await manual.hooks.context(ev2)
     assert.ok(ev2.tools.builder_build_web)
     assert.ok(ev2.tools.builder_audit_secrets)
+    assert.ok(ev2.tools.builder_tui_capture)
   })
 
   test("intent sempit: kata generik dan negasi tidak menyalakan grup; rilis eksplisit menyalakan build", () => {
@@ -197,11 +201,14 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("siapkan rilis web sekarang"), ["build"])
     assert.deepEqual(detectBuilderGroups("build apk production"), ["build"])
     assert.deepEqual(detectBuilderGroups("bersihkan cache dist dulu"), ["clean"])
-    // TUI tidak lagi grup: tidak ada intent yang menghasilkannya.
-    assert.deepEqual(detectBuilderGroups("tangkap layar terminal TUI ini"), [])
+    // TUI kini grup sendiri: frasa terminal/TUI eksplisit menyalakannya,
+    // kata generik "terminal" saja tidak.
+    assert.deepEqual(detectBuilderGroups("tangkap layar terminal TUI ini"), ["tui"])
+    assert.deepEqual(detectBuilderGroups("capture terminal ini dong"), ["tui"])
+    assert.deepEqual(detectBuilderGroups("buka terminal baru di vscode"), [])
   })
 
-  test("/builder-on menyalakan grup berat per sesi; /builder-off mematikannya lagi (TUI tetap tampil)", async () => {
+  test("/builder-on menyalakan semua grup per sesi; /builder-off mematikannya lagi", async () => {
     const { hooks, commands } = await loadPlugin(tempRoot())
     assert.equal(typeof hooks.context, "function")
     assert.ok(commands.has("builder-on"))
@@ -220,7 +227,7 @@ describe("auto-hide per grup (context hook)", () => {
     await hooks.context(off)
     assert.equal(off.tools.builder_build_web, undefined)
     assert.equal(off.tools.builder_clean, undefined)
-    assert.ok(off.tools.builder_tui_capture)
+    assert.equal(off.tools.builder_tui_capture, undefined)
   })
 })
 

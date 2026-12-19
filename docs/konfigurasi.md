@@ -70,7 +70,7 @@ Semua opsi opsional. Nilai dengan tipe salah diabaikan dan memakai default.
 | `screenshotHeight` | number | `800` | Tinggi window virtual screenshot |
 | `screenshotTimeoutMs` | number | `30000` | Batas waktu satu pengambilan screenshot |
 | `buildTimeoutMs` | number | `600000` | Batas waktu `builder_build_web` dan `builder_build_apk` (build APK bisa lama) |
-| `autoHide` | boolean | `true` | Sembunyikan grup build/audit/clean dari request model sampai niatnya terdeteksi (tool inti tetap selalu tampil). `false` = tampilkan semua selalu. |
+| `autoHide` | boolean | `true` | Sembunyikan grup build/audit/clean/tui dari request model sampai niatnya terdeteksi (tool inti tetap selalu tampil). `false` = tampilkan semua selalu. |
 | `forceOn` | boolean | `false` | `true` = semua grup selalu tampil (mengalahkan `autoHide`) |
 
 Contoh lengkap:
