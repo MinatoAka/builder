@@ -8,6 +8,13 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
 [![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
 
+> **English summary:** UI/TUI builder tools for OpenCode: validated file
+> writes, preview and screenshots, filtered build errors, layout/
+> contrast/accessibility/security audits, web/APK builds, benchmarks and
+> backtest sweeps, worktrees, an optimized web fetch, and tmux-based TUI
+> capture/audit/matrix tools. Heavy tool groups stay hidden until their
+> intent is detected. Full documentation below is in Bahasa Indonesia.
+
 Plugin server OpenCode (V2) berisi empat tool khusus builder UI/painter:
 tulis file dengan validasi, cek/start preview, screenshot yang benar-benar
 dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
