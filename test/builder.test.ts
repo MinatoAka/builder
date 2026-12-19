@@ -616,6 +616,23 @@ describe("level 2: set_route / set_theme / list_files", () => {
     }
   })
 
+  test("list_files tetap bekerja saat root adalah symlink ke repo (path real git berbeda)", () => {
+    const real = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: real, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "t@e.c")
+    git("config", "user.name", "T")
+    fs.writeFileSync(path.join(real, "main.go"), "package main\n")
+    const aliasParent = tempRoot()
+    const alias = path.join(aliasParent, "linked-repo")
+    fs.symlinkSync(real, alias, "dir")
+    const r = listProjectFiles(alias)
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.ok(r.files.includes("main.go"), JSON.stringify(r.files))
+    }
+  })
+
   test("list_files filter ext hanya menyertakan file dengan ekstensi itu", () => {
     const root = tempRoot()
     fs.mkdirSync(path.join(root, "src"), { recursive: true })

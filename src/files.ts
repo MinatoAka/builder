@@ -33,27 +33,18 @@ function isInside(rootAbs: string, abs: string): boolean {
   return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel))
 }
 
-/** Enumerasi via git ls-files; undefined bila bukan repo git / git gagal. */
+/** Enumerasi via git ls-files dari direktori target itu sendiri;
+ * output relatif terhadap target, jadi basis path selalu konsisten
+ * dengan pemanggil (termasuk repo hasil linked worktree/symlink,
+ * yang toplevel-nya bisa berada di path real yang jauh). */
 function listViaGit(
   rootAbs: string,
   targetAbs: string,
   ext?: string,
 ): { files: string[]; truncated: boolean } | undefined {
-  let top: string
-  try {
-    top = path.resolve(
-      execFileSync("git", ["-C", targetAbs, "rev-parse", "--show-toplevel"], {
-        encoding: "utf8",
-        timeout: 10000,
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim(),
-    )
-  } catch {
-    return undefined
-  }
   let out: string
   try {
-    out = execFileSync("git", ["-C", top, "ls-files", "--cached", "--others", "--exclude-standard", "--", "."], {
+    out = execFileSync("git", ["-C", targetAbs, "ls-files", "--cached", "--others", "--exclude-standard", "--", "."], {
       encoding: "utf8",
       timeout: 30000,
       maxBuffer: 8_000_000,
@@ -62,19 +53,14 @@ function listViaGit(
   } catch {
     return undefined
   }
-  const targetRelToTop = toPosixPath(path.relative(top, targetAbs))
   const entries = new Set<string>()
   let truncated = false
   for (const rawLine of out.split("\n")) {
-    const relTop = rawLine.trim()
-    if (!relTop) continue
-    if (targetRelToTop && targetRelToTop !== ".") {
-      if (!(relTop === targetRelToTop || relTop.startsWith(targetRelToTop + "/"))) continue
-    }
-    const relTarget = targetRelToTop && targetRelToTop !== "." ? relTop.slice(targetRelToTop.length + 1) : relTop
-    if (!relTarget || relTarget.split("/").length - 1 > MAX_DEPTH) continue
-    if (ext && !relTop.toLowerCase().endsWith(ext)) continue
-    const abs = path.join(top, relTop)
+    const relTarget = rawLine.trim()
+    if (!relTarget) continue
+    if (relTarget.split("/").length - 1 > MAX_DEPTH) continue
+    if (ext && !relTarget.toLowerCase().endsWith(ext)) continue
+    const abs = path.join(targetAbs, relTarget)
     if (!isInside(rootAbs, abs)) continue
     const relRoot = toPosixPath(path.relative(rootAbs, abs))
     entries.add(relRoot)
