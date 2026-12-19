@@ -1,6 +1,7 @@
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
@@ -29,6 +30,16 @@ const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "builder-test-"))
 }
+
+describe("integrasi context-text", () => {
+  test("salinan context-text.ts identik dengan kanonis antar-plugin", () => {
+    // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder.
+    // Ubah file ini hanya lewat keempat repo sekaligus + perbarui hash di sini.
+    const canonical = "8fe26e2872760a7cb9f31543f39ccbd96e5ab51d574bb8181d010d91455187be"
+    const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
+    assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
+  })
+})
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {

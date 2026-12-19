@@ -330,3 +330,30 @@ Path dinormalkan menjadi relatif terhadap root proyek bila cocok.
 - Server preview yang di-start plugin hidup selama proses plugin; bila
   OpenCode dimatikan paksa (kill -9), server bisa tertinggal — matikan
   manual dari port-nya (lihat troubleshooting).
+
+## Kontrak urutan hook antar-plugin
+
+Plugin-plugin di ekosistem ini tidak berkomunikasi langsung (tidak ada
+RPC/event bus antar-plugin). Integrasinya lewat urutan hook OpenCode
+yang harus dipertahankan:
+
+1. **Memory** (`session.hook("context")`) — pertama: prune ringkasan
+   compaction → auto-recall (suntik `event.system`) → gating tool
+   `memory_*` → ukur budget (dengan cache sidik jari per sesi).
+2. **Reviewer, deployer, builder** (`session.hook("context")`) — deteksi
+   niat dari teks user terakhir, lalu hapus tool berawalnya sendiri dari
+   `event.tools`. Prefix (`reviewer_`, `deployer_`, `builder_`) saling
+   disjoint, jadi urutan di antara ketiganya bebas.
+3. **OTF** (`tool.hook("execute.after")`) — terakhir: kompresi output
+   tool sesudah semua plugin lain selesai membaca hasil mentah. Builder
+   juga membaca output shell mentah di `execute.after` untuk
+   `builder_get_errors`; mode safe OTF mempertahankan baris error, jadi
+   pembacaan itu tetap bekerja meski OTF berjalan duluan.
+
+Helper `extractLatestUserText`/`collectText` adalah satu-satunya kode
+yang disalin antar-plugin (memory, reviewer, deployer, builder) sebagai
+`src/context-text.ts` yang identik dan di-hash oleh test tiap repo —
+ubah hanya lewat keempat repo sekaligus.
+
+Mengubah urutan di atas memerlukan pembaruan kontrak ini di kelima repo
+(otf, memory, reviewer, deployer, builder).
