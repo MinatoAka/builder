@@ -36,7 +36,7 @@ beserta contoh input/output nyata.
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
 | `builder_set_route` | Menyimpan route untuk screenshot berikutnya | `{route}` | `{ok, route}` |
 | `builder_set_theme` | Menyimpan tema light/dark untuk screenshot | `{theme}` | `{ok, theme}` |
-| `builder_list_files` | Melihat struktur file proyek | `{dir?, ext?}` | `{ok, files:[...]}` |
+| `builder_list_files` | Melihat struktur file proyek | `{dir?, ext?, pattern?, type?}` | `{ok, files:[...]}` |
 | `builder_build_web` | Build production web | `{}` | `{ok, dir}` |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle) | `{type?}` | `{ok, apk}` |
 
@@ -382,6 +382,11 @@ Input: `{}` atau `{ "dir": "src" }` atau `{ "ext": ".go" }` → Output:
   `.github` dikecualikan). File dotfile seperti `.gitignore` tetap muncul.
 - `ext` membatasi file ke satu ekstensi (mis. `".go"`); direktori
   tetap disertakan sebagai penunjuk navigasi.
+- `pattern` adalah regex terhadap **nama dasar** entri, smart-case
+  ala fd: tidak sensitif huruf kecuali pola mengandung huruf besar.
+  Pola tidak valid membalas `{ok:false, error}`.
+- `type`: `"file"` hanya file, `"dir"` hanya direktori, `"exec"`
+  hanya file dengan bit executable.
 - Symlink tidak diikuti penelusurannya.
 - Batas: kedalaman 6 dan maksimal 500 entri. Bila batas entri kena,
   balasan menyertakan `"truncated":true` — persempit dengan `dir`.

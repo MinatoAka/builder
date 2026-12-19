@@ -20,12 +20,30 @@ export type ListFilesResult =
 export interface ListFilesOptions {
   /** Hanya sertakan file dengan ekstensi ini (mis. ".go" atau "go"). Direktori tetap disertakan. */
   ext?: string
+  /** Regex terhadap nama file (basename), smart-case ala fd: case-insensitive kecuali pola mengandung huruf besar. */
+  pattern?: string
+  /** file = hanya file; dir = hanya direktori; exec = hanya file dengan bit executable. */
+  type?: "file" | "dir" | "exec"
 }
 
 function normalizeExt(ext?: string): string | undefined {
   const t = ext?.trim().toLowerCase()
   if (!t) return undefined
   return t.startsWith(".") ? t : `.${t}`
+}
+
+function compilePattern(pattern?: string): RegExp | undefined {
+  const t = pattern?.trim()
+  if (!t) return undefined
+  return new RegExp(t, /[A-Z]/.test(t) ? "" : "i")
+}
+
+function isExecutableFile(abs: string): boolean {
+  try {
+    return (fs.statSync(abs).mode & 0o111) !== 0
+  } catch {
+    return false
+  }
 }
 
 function isInside(rootAbs: string, abs: string): boolean {
@@ -41,6 +59,8 @@ function listViaGit(
   rootAbs: string,
   targetAbs: string,
   ext?: string,
+  regex?: RegExp,
+  type?: "file" | "dir" | "exec",
 ): { files: string[]; truncated: boolean } | undefined {
   let out: string
   try {
@@ -53,21 +73,31 @@ function listViaGit(
   } catch {
     return undefined
   }
-  const entries = new Set<string>()
+  const fileEntries = new Set<string>()
+  const dirEntries = new Set<string>()
   let truncated = false
   for (const rawLine of out.split("\n")) {
     const relTarget = rawLine.trim()
     if (!relTarget) continue
     if (relTarget.split("/").length - 1 > MAX_DEPTH) continue
     if (ext && !relTarget.toLowerCase().endsWith(ext)) continue
+    const baseName = relTarget.split("/").pop() ?? relTarget
+    if (regex && !regex.test(baseName)) continue
     const abs = path.join(targetAbs, relTarget)
     if (!isInside(rootAbs, abs)) continue
+    if (type === "exec" && !isExecutableFile(abs)) continue
     const relRoot = toPosixPath(path.relative(rootAbs, abs))
-    entries.add(relRoot)
+    if (type !== "dir") fileEntries.add(relRoot)
     // Sintesis entri direktori leluhur agar tampilan tetap seperti walk.
-    const segs = relRoot.split("/")
-    for (let i = 1; i < segs.length; i++) entries.add(`${segs.slice(0, i).join("/")}/`)
+    if (!type || type === "dir") {
+      const segs = relRoot.split("/")
+      for (let i = 1; i < segs.length; i++) {
+        if (regex && !regex.test(segs[i - 1])) continue
+        dirEntries.add(`${segs.slice(0, i).join("/")}/`)
+      }
+    }
   }
+  const entries = type === "dir" ? dirEntries : type === "file" || type === "exec" ? fileEntries : new Set([...fileEntries, ...dirEntries])
   const sorted = [...entries].sort()
   if (sorted.length > MAX_ENTRIES) truncated = true
   return { files: sorted.slice(0, MAX_ENTRIES), truncated }
@@ -82,6 +112,13 @@ export function listProjectFiles(root: string, dirInput?: string, opts: ListFile
   if (!resolved.ok) return { ok: false, error: resolved.error }
   const targetAbs = resolved.abs
   const ext = normalizeExt(opts.ext)
+  let regex: RegExp | undefined
+  try {
+    regex = compilePattern(opts.pattern)
+  } catch (err) {
+    return { ok: false, error: `pattern tidak valid: ${opts.pattern} (${err instanceof Error ? err.message : String(err)})` }
+  }
+  const typeFilter = opts.type
 
   let stat: fs.Stats
   try {
@@ -91,7 +128,7 @@ export function listProjectFiles(root: string, dirInput?: string, opts: ListFile
   }
   if (!stat.isDirectory()) return { ok: false, error: `bukan direktori: ${dirInput}` }
 
-  const viaGit = listViaGit(rootAbs, targetAbs, ext)
+  const viaGit = listViaGit(rootAbs, targetAbs, ext, regex, typeFilter)
   if (viaGit) return { ok: true, files: viaGit.files, truncated: viaGit.truncated }
 
   const files: string[] = []
@@ -126,12 +163,24 @@ export function listProjectFiles(root: string, dirInput?: string, opts: ListFile
       }
       const dirEntry = isDir || linkToDir
       if (!dirEntry && ext && !rel.toLowerCase().endsWith(ext)) continue
+      const patternOk = !regex || regex.test(entry.name)
+      const pushEntry =
+        patternOk &&
+        (typeFilter === "dir"
+          ? dirEntry
+          : typeFilter === "file"
+            ? !dirEntry
+            : typeFilter === "exec"
+              ? !dirEntry && isExecutableFile(abs)
+              : true)
 
-      if (files.length >= MAX_ENTRIES) {
-        truncated = true
-        return
+      if (pushEntry) {
+        if (files.length >= MAX_ENTRIES) {
+          truncated = true
+          return
+        }
+        files.push(dirEntry ? `${rel}/` : rel)
       }
-      files.push(dirEntry ? `${rel}/` : rel)
 
       if (isDir) {
         if (depth < MAX_DEPTH) walk(abs, depth + 1)

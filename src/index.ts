@@ -561,7 +561,12 @@ function buildTools(state: State) {
   const listFiles = async (input: any) => {
     const dir = typeof input?.dir === "string" ? input.dir : undefined
     const ext = typeof input?.ext === "string" && input.ext.trim() ? input.ext.trim() : undefined
-    const r = listProjectFiles(root, dir, ext ? { ext } : {})
+    const pattern = typeof input?.pattern === "string" && input.pattern.trim() ? input.pattern : undefined
+    const typeRaw = typeof input?.type === "string" && input.type.trim() ? input.type.trim() : undefined
+    if (typeRaw && typeRaw !== "file" && typeRaw !== "dir" && typeRaw !== "exec") {
+      return jsonResult({ ok: false, files: [], error: `type tidak valid: ${typeRaw} (file|dir|exec)` })
+    }
+    const r = listProjectFiles(root, dir, { ext, pattern, type: typeRaw as "file" | "dir" | "exec" | undefined })
     if (!r.ok) return jsonResult({ ok: false, files: [], error: r.error })
     const output: Record<string, unknown> = { ok: true, files: r.files }
     if (r.truncated) output.truncated = true
@@ -2856,12 +2861,14 @@ export default Plugin.define({
       editor.add({
         name: "list_files",
         description:
-          "List project files/directories as project-relative paths, respecting .gitignore on git repos, so the model knows the structure without guessing filenames. Optional ext filters files by extension.",
+          "List project files/directories as project-relative paths, respecting .gitignore on git repos, so the model knows the structure without guessing filenames. Optional ext/pattern/type narrow the listing.",
         input: {
           type: "object",
           properties: {
             dir: { type: "string", description: "Optional sub-directory to list (default: project root)" },
             ext: { type: "string", description: "Optional extension filter for files, e.g. .go (directories always included)" },
+            pattern: { type: "string", description: "Optional regex matched against file/directory basenames (smart-case: insensitive unless pattern has uppercase)" },
+            type: { type: "string", enum: ["file", "dir", "exec"], description: "Optional entry type filter: files only, directories only, or executable files only" },
           },
           additionalProperties: false,
         },

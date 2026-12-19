@@ -646,6 +646,47 @@ describe("level 2: set_route / set_theme / list_files", () => {
       assert.ok(!r.files.some((f) => f.endsWith(".md")), JSON.stringify(r.files))
     }
   })
+
+  test("list_files pattern smart-case: pola kecil tak sensitif, pola berhuruf besar sensitif", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "MigrationRunner.go"), "package main\n")
+    fs.writeFileSync(path.join(root, "migration_old.go"), "package main\n")
+    fs.writeFileSync(path.join(root, "README.md"), "# r\n")
+    const lower = listProjectFiles(root, undefined, { pattern: "migration" })
+    assert.equal(lower.ok, true)
+    if (lower.ok) {
+      assert.ok(lower.files.includes("MigrationRunner.go"), JSON.stringify(lower.files))
+      assert.ok(lower.files.includes("migration_old.go"), JSON.stringify(lower.files))
+      assert.ok(!lower.files.includes("README.md"))
+    }
+    const upper = listProjectFiles(root, undefined, { pattern: "Migration" })
+    assert.equal(upper.ok, true)
+    if (upper.ok) {
+      assert.ok(upper.files.includes("MigrationRunner.go"), JSON.stringify(upper.files))
+      assert.ok(!upper.files.includes("migration_old.go"), JSON.stringify(upper.files))
+    }
+    const bad = listProjectFiles(root, undefined, { pattern: "(" })
+    assert.equal(bad.ok, false)
+  })
+
+  test("list_files type: dir hanya direktori, exec hanya file executable", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "sub"), { recursive: true })
+    fs.writeFileSync(path.join(root, "run.sh"), "#!/bin/sh\n")
+    fs.chmodSync(path.join(root, "run.sh"), 0o755)
+    fs.writeFileSync(path.join(root, "notes.md"), "# n\n")
+    fs.writeFileSync(path.join(root, "sub", "inner.go"), "package sub\n")
+    const dirs = listProjectFiles(root, undefined, { type: "dir" })
+    assert.equal(dirs.ok, true)
+    if (dirs.ok) {
+      assert.ok(dirs.files.length >= 1 && dirs.files.every((f) => f.endsWith("/")), JSON.stringify(dirs.files))
+    }
+    const execs = listProjectFiles(root, undefined, { type: "exec" })
+    assert.equal(execs.ok, true)
+    if (execs.ok) {
+      assert.deepEqual(execs.files, ["run.sh"])
+    }
+  })
 })
 
 describe("level 3: build_web / build_apk", () => {
