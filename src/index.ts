@@ -71,7 +71,7 @@ export interface BuilderOptions {
   forceOn: boolean
 }
 
-export type BuilderGroup = "build" | "audit" | "clean" | "tui"
+export type BuilderGroup = "build" | "audit" | "clean" | "tui" | "bench"
 
 /**
  * Tool inti yang selalu tampil; sisanya per grup niat. Delapan tool
@@ -79,6 +79,7 @@ export type BuilderGroup = "build" | "audit" | "clean" | "tui"
  * skema (nama+deskripsi+input) membantahnya: gabungan tui_* adalah
  * yang terberat (~11,3rb char, >50% beban core). Kini grup "tui"
  * sendiri, menyala lewat niat terminal/TUI atau /builder-on.
+ * Trio bench/backtest (~3,4rb char) berikutnya dengan pola sama.
  */
 export const BUILDER_CORE_TOOLS = new Set([
   "builder_write_file",
@@ -89,9 +90,6 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_check_painter",
   "builder_set_route",
   "builder_set_theme",
-  "builder_bench",
-  "builder_bench_compare",
-  "builder_backtest_sweep",
   "builder_worktree",
   "builder_webfetch",
 ])
@@ -120,6 +118,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_tui_theme_audit",
     "builder_tui_matrix",
   ],
+  bench: ["builder_bench", "builder_bench_compare", "builder_backtest_sweep"],
 }
 
 // Intent disengaja sempit: hanya operasi berat eksplisit per grup yang
@@ -135,16 +134,19 @@ const CLEAN_INTENT =
   /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache))\b/i
 const TUI_INTENT =
   /\b(tui|tmux|ansi)\b|\bterminal\b[^.]{0,40}\b(capture|tangkap|screenshot|layar|render|audit|matrix|tema|theme|gradien|gradient)\b|\b(capture|tangkap|screenshot|render|audit|matrix)\b[^.]{0,24}\b(terminal|tui)\b/i
+const BENCH_INTENT =
+  /\b(bench\w*|benchmark|backtest|sweep|bandingkan\s+(performa|kecepatan)|ukur\s+(performa|kecepatan|kinerja)|profiling|pprof)\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text
-    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui)\b[^,.;]*/gi, "")
-    .replace(/\bnot\s+(build|compile|audit|clean|tui)\b[^,.;]*/gi, "")
+    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui|bench|backtest)\b[^,.;]*/gi, "")
+    .replace(/\bnot\s+(build|compile|audit|clean|tui|bench|backtest)\b[^,.;]*/gi, "")
   const groups: BuilderGroup[] = []
   if (BUILD_INTENT.test(unnegated)) groups.push("build")
   if (AUDIT_INTENT.test(unnegated)) groups.push("audit")
   if (CLEAN_INTENT.test(unnegated)) groups.push("clean")
   if (TUI_INTENT.test(unnegated)) groups.push("tui")
+  if (BENCH_INTENT.test(unnegated)) groups.push("bench")
   return groups
 }
 
@@ -2588,10 +2590,10 @@ export default Plugin.define({
 
     const tools = buildTools(state)
 
-    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean/tui
+    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean/tui/bench
     // disembunyikan dari request sampai niatnya terdeteksi untuk sesi
     // itu (sticky), forceOn, atau autoHide dimatikan di config.
-    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean", "tui"]
+    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean", "tui", "bench"]
     const setGroupActive = async (sessionID: string, group: BuilderGroup) => {
       if (!state.activeGroups.has(sessionID)) {
         state.activeGroups.set(sessionID, new Set())
@@ -2660,7 +2662,7 @@ export default Plugin.define({
     }
 
     // Override manual per sesi: /builder-on menyalakan semua grup
-    // (build/audit/clean/tui). Tool inti tetap selalu tampil tanpa
+    // (build/audit/clean/tui/bench). Tool inti tetap selalu tampil tanpa
     // command ini.
     try {
       if (typeof ctx.command?.transform === "function") {
@@ -2668,13 +2670,13 @@ export default Plugin.define({
           editor.add({
             name: "builder-on",
             description:
-              "Aktifkan semua grup builder (build/audit/clean/tui) untuk sesi ini. Tool inti selalu tersedia tanpa command ini.",
+              "Aktifkan semua grup builder (build/audit/clean/tui/bench) untuk sesi ini. Tool inti selalu tersedia tanpa command ini.",
             execute: async ({ sessionID, prompt, delivery }: any) => {
               await setAllGroupsActive(String(sessionID), true)
               await ctx.session.prompt({
                 ...prompt,
                 sessionID,
-                text: `Mode builder aktif untuk sesi ini. Semua tool builder_build_*, builder_audit_*, builder_clean, dan builder_tui_* tersedia.\n${prompt?.text ?? ""}`,
+                text: `Mode builder aktif untuk sesi ini. Semua tool builder_build_*, builder_audit_*, builder_clean, builder_tui_*, dan builder_bench tersedia.\n${prompt?.text ?? ""}`,
                 delivery,
               })
             },
@@ -2682,7 +2684,7 @@ export default Plugin.define({
           editor.add({
             name: "builder-off",
             description:
-              "Matikan lagi semua grup builder untuk sesi ini (build/audit/clean/tui disembunyikan lagi; tool inti tetap tampil)",
+              "Matikan lagi semua grup builder untuk sesi ini (build/audit/clean/tui/bench disembunyikan lagi; tool inti tetap tampil)",
             execute: async ({ sessionID, prompt, delivery }: any) => {
               await setAllGroupsActive(String(sessionID), false)
               await ctx.session.prompt({

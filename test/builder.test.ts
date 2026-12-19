@@ -125,12 +125,13 @@ describe("auto-hide per grup (context hook)", () => {
       builder_audit_layout: {},
       builder_clean: {},
       builder_tui_capture: {},
+      builder_bench: {},
       read: {},
     },
     messages: [{ role: "user", content: [{ type: "text", text }] }],
   })
 
-  test("prompt coding biasa menyembunyikan build/audit/clean/tui, inti tetap tampil", async () => {
+  test("prompt coding biasa menyembunyikan build/audit/clean/tui/bench, inti tetap tampil", async () => {
     const { hooks } = await loadPlugin(tempRoot())
     assert.equal(typeof hooks.context, "function")
     const ev: any = mkEvent("s1", "tambahkan fitur login baru")
@@ -143,6 +144,7 @@ describe("auto-hide per grup (context hook)", () => {
     // TUI kini grup sendiri (skema gabungannya terberat): tersembunyi
     // sampai niat terminal/TUI terdeteksi di sesi ini.
     assert.equal(ev.tools.builder_tui_capture, undefined)
+    assert.equal(ev.tools.builder_bench, undefined)
     assert.ok(ev.tools.read)
   })
 
@@ -170,10 +172,15 @@ describe("auto-hide per grup (context hook)", () => {
     await hooks.context(tuiEv)
     assert.ok(tuiEv.tools.builder_tui_capture)
 
+    const benchEv = mkEvent("s1", "jalankan backtest sweep sekarang")
+    await hooks.context(benchEv)
+    assert.ok(benchEv.tools.builder_bench)
+
     const other = mkEvent("s2", "tambahkan fitur login baru")
     await hooks.context(other)
     assert.equal(other.tools.builder_build_web, undefined)
     assert.equal(other.tools.builder_tui_capture, undefined)
+    assert.equal(other.tools.builder_bench, undefined)
   })
 
   test("forceOn dan autoHide:false menampilkan semua grup tanpa deteksi", async () => {
@@ -184,6 +191,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(ev1.tools.builder_audit_secrets)
     assert.ok(ev1.tools.builder_clean)
     assert.ok(ev1.tools.builder_tui_capture)
+    assert.ok(ev1.tools.builder_bench)
 
     const manual = await loadPlugin(tempRoot(), { autoHide: false })
     const ev2: any = mkEvent("s1", "coding biasa")
@@ -191,6 +199,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(ev2.tools.builder_build_web)
     assert.ok(ev2.tools.builder_audit_secrets)
     assert.ok(ev2.tools.builder_tui_capture)
+    assert.ok(ev2.tools.builder_bench)
   })
 
   test("intent sempit: kata generik dan negasi tidak menyalakan grup; rilis eksplisit menyalakan build", () => {
@@ -206,6 +215,9 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("tangkap layar terminal TUI ini"), ["tui"])
     assert.deepEqual(detectBuilderGroups("capture terminal ini dong"), ["tui"])
     assert.deepEqual(detectBuilderGroups("buka terminal baru di vscode"), [])
+    assert.deepEqual(detectBuilderGroups("jalankan backtest sweep sekarang"), ["bench"])
+    assert.deepEqual(detectBuilderGroups("jalankan benchmark kecepatan"), ["bench"])
+    assert.deepEqual(detectBuilderGroups("jangan bench dulu, coding saja"), [])
   })
 
   test("/builder-on menyalakan semua grup per sesi; /builder-off mematikannya lagi", async () => {
@@ -221,6 +233,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(on.tools.builder_audit_secrets)
     assert.ok(on.tools.builder_clean)
     assert.ok(on.tools.builder_tui_capture)
+    assert.ok(on.tools.builder_bench)
 
     await commands.get("builder-off").execute({ sessionID: "big1", prompt: { text: "" }, delivery: undefined })
     const off: any = mkEvent("big1", "coding biasa")
@@ -228,6 +241,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.equal(off.tools.builder_build_web, undefined)
     assert.equal(off.tools.builder_clean, undefined)
     assert.equal(off.tools.builder_tui_capture, undefined)
+    assert.equal(off.tools.builder_bench, undefined)
   })
 })
 

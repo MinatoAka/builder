@@ -64,6 +64,7 @@ niatnya terdeteksi dari pesanmu (dan menempel per sesi):
   performa/deps/secret/kontras/layout/aksesibilitas.
 - **clean** (`builder_clean`) — kata kunci bersih/cache.
 - **tui** (semua `tui_*`) — kata kunci tui/tmux/ansi atau capture terminal.
+- **bench** (`bench`, `bench_compare`, `backtest_sweep`) — kata kunci bench/backtest/sweep.
 
 Di luar itu grup-grup tersebut dicabut dari request model oleh hook
 `context`, jadi skemanya tidak membebani sesi coding biasa. Override:
