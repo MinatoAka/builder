@@ -20,6 +20,8 @@ import {
   parseBenchmarkOutput,
   pickExistingOutDir,
   runCommand,
+  summarizeTimes,
+  timeCommandRuns,
   type ApkType,
 } from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
@@ -118,7 +120,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_tui_theme_audit",
     "builder_tui_matrix",
   ],
-  bench: ["builder_bench", "builder_bench_compare", "builder_backtest_sweep"],
+  bench: ["builder_bench", "builder_bench_compare", "builder_bench_cmd", "builder_backtest_sweep"],
 }
 
 // Intent disengaja sempit: hanya operasi berat eksplisit per grup yang
@@ -2132,6 +2134,40 @@ function buildTools(state: State) {
     }
   }
 
+  const benchCmdTool = async (input: any, ctx: any) => {
+    const argvOf = (v: unknown): string[] | undefined =>
+      Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.length > 0) ? (v as string[]) : undefined
+    const command = argvOf(input?.command)
+    if (!command) return jsonResult({ ok: false, error: "command wajib berupa array argv non-kosong, mis. [\"node\", \"script.js\"]" })
+    const compare = input?.compare !== undefined ? argvOf(input.compare) : undefined
+    if (input?.compare !== undefined && !compare) {
+      return jsonResult({ ok: false, error: "compare harus berupa array argv non-kosong" })
+    }
+    const prepare = input?.prepare !== undefined ? argvOf(input.prepare) : undefined
+    if (input?.prepare !== undefined && !prepare) {
+      return jsonResult({ ok: false, error: "prepare harus berupa array argv non-kosong" })
+    }
+    const runs = clampInt(input?.runs, 7, 3, 30) ?? 7
+    const warmup = clampInt(input?.warmup, 1, 0, 5) ?? 1
+    const timeoutMs = clampInt(input?.timeoutMs, 60000, 1000, 300000) ?? 60000
+    const runOpts = { root, runs, warmup, prepare, timeoutMs, signal: ctx?.signal }
+    const mainRun = await timeCommandRuns({ ...runOpts, argv: command })
+    if ("error" in mainRun) return jsonResult({ ok: false, error: mainRun.error })
+    const main = { command: command.join(" ").slice(0, 200), ...summarizeTimes(mainRun.times) }
+    const output: Record<string, unknown> = { ok: true, runs, warmup, main }
+    if (compare) {
+      const cmpRun = await timeCommandRuns({ ...runOpts, argv: compare })
+      if ("error" in cmpRun) return jsonResult({ ok: false, error: cmpRun.error, main })
+      const cmp = summarizeTimes(cmpRun.times)
+      output.compare = {
+        command: compare.join(" ").slice(0, 200),
+        ...cmp,
+        vs_main_percent: main.median_ms > 0 ? Math.round(((cmp.median_ms - main.median_ms) / main.median_ms) * 1000) / 10 : null,
+      }
+    }
+    return jsonResult(output)
+  }
+
   const backtestSweepTool = async (input: any, ctx: any) => {
     const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
     const symbolsRaw = Array.isArray(input?.symbols) ? input.symbols : []
@@ -2565,7 +2601,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, backtestSweep: backtestSweepTool, worktree: worktreeTool, webfetch: webfetchTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, worktree: worktreeTool, webfetch: webfetchTool,
   }
 }
 
@@ -3555,6 +3591,39 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.benchCompare,
+      })
+      editor.add({
+        name: "bench_cmd",
+        description:
+          "Time an arbitrary argv command (no shell) over repeated runs with warmup discarded and outlier exclusion (modified z-score/MAD): median/min/mean/stddev in ms, plus an optional compare command with median delta vs main. Optional prepare argv runs untimed before every execution.",
+        input: {
+          type: "object",
+          properties: {
+            command: { type: "array", items: { type: "string" }, description: "Argv to time, e.g. [\"node\", \"script.js\"]" },
+            compare: { type: "array", items: { type: "string" }, description: "Optional second argv compared against main (median delta %)" },
+            prepare: { type: "array", items: { type: "string" }, description: "Optional untimed argv run before every execution" },
+            runs: { type: "integer", minimum: 3, maximum: 30, description: "Timed runs (default 7)" },
+            warmup: { type: "integer", minimum: 0, maximum: 5, description: "Untimed warmup executions discarded from stats (default 1)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 300000, description: "Per-execution timeout (default 60000)" },
+          },
+          required: ["command"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            runs: { type: "number" },
+            warmup: { type: "number" },
+            main: { type: "object", additionalProperties: true },
+            compare: { type: "object", additionalProperties: true },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.benchCmd,
       })
       editor.add({
         name: "backtest_sweep",

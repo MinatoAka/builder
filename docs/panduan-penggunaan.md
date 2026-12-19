@@ -64,7 +64,7 @@ niatnya terdeteksi dari pesanmu (dan menempel per sesi):
   performa/deps/secret/kontras/layout/aksesibilitas.
 - **clean** (`builder_clean`) — kata kunci bersih/cache.
 - **tui** (semua `tui_*`) — kata kunci tui/tmux/ansi atau capture terminal.
-- **bench** (`bench`, `bench_compare`, `backtest_sweep`) — kata kunci bench/backtest/sweep.
+- **bench** (`bench`, `bench_compare`, `bench_cmd`, `backtest_sweep`) — kata kunci bench/backtest/sweep.
 
 Di luar itu grup-grup tersebut dicabut dari request model oleh hook
 `context`, jadi skemanya tidak membebani sesi coding biasa. Override:
@@ -809,7 +809,17 @@ pesanmu, atau `/builder-on`, untuk menampilkannya):
   sebelum/sesudah seharusnya digate angka alokasi, bukan satu
   kali jalan ns/op — di Termux ns/op bisa berisik 1,6–7,7 ms untuk
   frame yang sama. Untuk profil frame TUI (mis. redraw per frame
-  animasi) tanpa membaca log mentah panjang.
+  animasi) tanpa membaca log mentah panjang. Outlier ns/op
+  (modified z-score berbasis MAD) dibuang dari mean/CV dan
+  dilaporkan sebagai `outliers_excluded`.
+- **`builder_bench_cmd`** `{command:[argv], compare?, prepare?, runs?,
+  warmup?, timeoutMs?}` → `{ok, main, compare?}` — mengukur perintah
+  arbitrer (argv tanpa shell) secara berulang: warmup dibuang,
+  `prepare` dijalankan tanpa timing sebelum tiap eksekusi, lalu
+  median/min/mean/max/stddev ms dengan outlier dibuang. `compare`
+  adalah argv kedua dengan delta median terhadap main
+  (`vs_main_percent`). Kegagalan run mana pun membatalkan
+  pengukuran dengan error jelas.
 - **Env deterministik & resize**: `tui_capture` menerima `env`
   (objek `{KEY:"value"}`) yang diteruskan ke proses pane — mis.
   `{"NO_COLOR":"1"}` atau `{"TERM":"xterm-256color","COLORTERM":""}`

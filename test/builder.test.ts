@@ -16,7 +16,7 @@ import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
 import { parseGoMod, parseGoOutdated, parseNpmAudit } from "../src/deps.ts"
 import { findConfigPort } from "../src/preview.ts"
 import { listProjectFiles } from "../src/files.ts"
-import { aggregateBenchmarks, detectApkCommand, detectWebOutDir, findApk, parseBenchmarkOutput, runCommand } from "../src/build.ts"
+import { aggregateBenchmarks, detectApkCommand, detectWebOutDir, findApk, parseBenchmarkOutput, runCommand, summarizeTimes } from "../src/build.ts"
 import { validateXml } from "../src/svg.ts"
 import { checkPainter } from "../src/painter.ts"
 import { cleanProject } from "../src/clean.ts"
@@ -2104,12 +2104,53 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.equal(frame.median_ns_per_op, 2000000)
     assert.equal(frame.min_ns_per_op, 1600000)
     assert.equal(frame.allocs_per_op, 1054)
-    assert.equal(frame.noisy, true)
+    // Sampel 7.7M adalah outlier (modified z-score MAD): dibuang dari
+    // mean/CV — mean bersih (1.6+2.0+2.1+1.9)/4 = 1.9M dan tidak lagi noisy,
+    // sementara median (atas semua sampel) tetap 2.0M.
+    assert.equal(frame.outliers_excluded, 1)
+    assert.equal(frame.mean_ns_per_op, 1900000)
+    assert.equal(frame.noisy, false)
     const stabil = rows.find((r) => r.benchmark === "BenchmarkStabil")!
     assert.equal(stabil.median_ns_per_op, 500)
     assert.equal(stabil.noisy, false)
+    assert.equal(stabil.outliers_excluded, 0)
     // Terurut median tercepat dulu.
     assert.equal(rows[0].benchmark, "BenchmarkStabil")
+  })
+
+  test("summarizeTimes membuang outlier dan melaporkan statistik bersih", () => {
+    const s = summarizeTimes([100, 102, 98, 101, 99, 500])
+    assert.equal(s.runs, 6)
+    assert.equal(s.outliers_excluded, 1)
+    assert.equal(s.mean_ms, 100)
+    assert.equal(s.median_ms, 100)
+    assert.equal(s.min_ms, 98)
+    assert.equal(s.max_ms, 102)
+    assert.equal(s.stddev_ms, 1.414)
+  })
+
+  test("builder_bench_cmd: main vs compare terukur, perintah gagal ditolak", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const wait60 = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60)"
+    const { parsed: out } = await call("builder_bench_cmd", {
+      command: ["node", "-e", "process.stdout.write('x')"],
+      compare: ["node", "-e", wait60],
+      runs: 3,
+      warmup: 1,
+      timeoutMs: 30000,
+    })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.main.runs, 3)
+    assert.ok(out.compare.median_ms > out.main.median_ms, JSON.stringify(out))
+    assert.ok(out.compare.vs_main_percent > 0)
+    const { parsed: fail } = await call("builder_bench_cmd", {
+      command: ["node", "-e", "process.exit(3)"],
+      runs: 3,
+      warmup: 0,
+    })
+    assert.equal(fail.ok, false)
+    assert.match(fail.error, /gagal/)
   })
 
   test("builder_bench merangkum ns/op dari go test -bench (atau jujur tanpa Go)", async () => {

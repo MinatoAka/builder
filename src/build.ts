@@ -36,9 +36,11 @@ export interface BenchAggregate {
   median_ns_per_op: number
   min_ns_per_op: number
   mean_ns_per_op: number
-  /** Koefisien variasi ns/op (std populasi / mean); noisy bila > 0.30. */
+  /** Koefisien variasi ns/op (std populasi / mean, sesudah outlier dibuang); noisy bila > 0.30. */
   cv: number
   noisy: boolean
+  /** Sampel ns/op yang dibuang sebagai outlier (modified z-score MAD > 3.5) dari mean/CV. */
+  outliers_excluded: number
   bytes_per_op?: number
   allocs_per_op?: number
 }
@@ -67,7 +69,57 @@ function medianOf(values: number[]): number {
 }
 
 /**
+ * Buang outlier dengan modified z-score berbasis MAD (ambang 3.5,
+ * cara hyperfine) — lonjakan interferensi sesaat tidak boleh
+ * mengotori mean/CV. Guard: sampel <4 atau MAD=0 tidak dibuang,
+ * dan hasil bersih tidak boleh menyusut di bawah separuh sampel.
+ */
+export function cleanOutliers(values: number[]): { clean: number[]; excluded: number } {
+  if (values.length < 4) return { clean: [...values], excluded: 0 }
+  const med = medianOf(values)
+  const mad = medianOf(values.map((v) => Math.abs(v - med)))
+  if (!mad) return { clean: [...values], excluded: 0 }
+  const clean = values.filter((v) => Math.abs((0.6745 * (v - med)) / mad) <= 3.5)
+  if (clean.length < 2 || clean.length < Math.ceil(values.length / 2)) {
+    return { clean: [...values], excluded: 0 }
+  }
+  return { clean, excluded: values.length - clean.length }
+}
+
+export interface CmdTimeSummary {
+  runs: number
+  outliers_excluded: number
+  mean_ms: number
+  median_ms: number
+  min_ms: number
+  max_ms: number
+  stddev_ms: number
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000
+}
+
+/** Ringkasan statistik waktu perintah (ms) sesudah outlier dibuang. */
+export function summarizeTimes(values: number[]): CmdTimeSummary {
+  const { clean, excluded } = cleanOutliers(values)
+  const mean = clean.reduce((a, b) => a + b, 0) / clean.length
+  const variance = clean.reduce((a, b) => a + (b - mean) ** 2, 0) / clean.length
+  return {
+    runs: values.length,
+    outliers_excluded: excluded,
+    mean_ms: round3(mean),
+    median_ms: round3(medianOf(clean)),
+    min_ms: round3(Math.min(...clean)),
+    max_ms: round3(Math.max(...clean)),
+    stddev_ms: round3(Math.sqrt(variance)),
+  }
+}
+
+/**
  * Agregasi sampel bench per benchmark: median/min/mean ns/op + CV.
+ * Outlier ns/op (modified z-score MAD) dibuang dari mean/CV dan
+ * dilaporkan sebagai outliers_excluded; median/min tetap atas semua sampel.
  * ns/op di Termux/device sibuk sangat berisik antar-run — median dari
  * >=5 sampel dan flag noisy (CV > 30%) jauh lebih bisa dipegang, dan
  * B/op + allocs/op (deterministik) tetap tersedia sebagai metrik utama.
@@ -81,8 +133,12 @@ export function aggregateBenchmarks(samples: BenchSample[]): BenchAggregate[] {
   const out: BenchAggregate[] = []
   for (const [benchmark, group] of groups) {
     const nsValues = group.map((g) => g.ns_per_op)
-    const mean = nsValues.reduce((a, b) => a + b, 0) / nsValues.length
-    const variance = nsValues.reduce((a, b) => a + (b - mean) ** 2, 0) / nsValues.length
+    // Median/min tetap atas semua sampel (robust apa adanya);
+    // mean/CV dihitung dari sampel bersih sesudah outlier dibuang.
+    const cleaned = cleanOutliers(nsValues)
+    const basis = cleaned.clean
+    const mean = basis.reduce((a, b) => a + b, 0) / basis.length
+    const variance = basis.reduce((a, b) => a + (b - mean) ** 2, 0) / basis.length
     const cv = mean > 0 ? Math.sqrt(variance) / mean : 0
     const bytes = group.flatMap((g) => (g.bytes_per_op !== undefined ? [g.bytes_per_op] : []))
     const allocs = group.flatMap((g) => (g.allocs_per_op !== undefined ? [g.allocs_per_op] : []))
@@ -96,11 +152,66 @@ export function aggregateBenchmarks(samples: BenchSample[]): BenchAggregate[] {
       mean_ns_per_op: mean,
       cv: Math.round(cv * 1000) / 1000,
       noisy: cv > 0.3,
+      outliers_excluded: cleaned.excluded,
       ...(bytes.length ? { bytes_per_op: medianOf(bytes) } : {}),
       ...(allocs.length ? { allocs_per_op: medianOf(allocs) } : {}),
     })
   }
   return out.sort((a, b) => a.median_ns_per_op - b.median_ns_per_op)
+}
+
+/**
+ * Jalankan argv (tanpa shell) sebanyak warmup + runs kali dan kembalikan
+ * durasi tiap run terukur dalam ms. Warmup dibuang dari hasil.
+ * `prepare` (argv juga) dijalankan tanpa timing sebelum setiap
+ * eksekusi. Kegagalan run mana pun menggugurkan seluruh pengukuran —
+ * angka parsial dari perintah yang gagal lebih menyesatkan daripada
+ * tidak ada angka sama sekali.
+ */
+export async function timeCommandRuns(opts: {
+  root: string
+  argv: string[]
+  runs: number
+  warmup: number
+  prepare?: string[]
+  timeoutMs: number
+  signal?: AbortSignal
+}): Promise<{ times: number[] } | { error: string }> {
+  const times: number[] = []
+  const total = opts.warmup + opts.runs
+  for (let i = 0; i < total; i++) {
+    const warm = i < opts.warmup
+    const label = warm ? `warmup ke-${i + 1}` : `run ke-${i - opts.warmup + 1}`
+    if (opts.prepare?.length) {
+      const prep = await runCommand({
+        root: opts.root,
+        program: opts.prepare[0],
+        args: opts.prepare.slice(1),
+        timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
+        maxOutputChars: 4096,
+      })
+      if (prep.spawnError || prep.timedOut || prep.aborted || prep.code !== 0) {
+        return { error: `prepare gagal sebelum ${label}: exit ${prep.code}${prep.spawnError ? ` (${prep.spawnError})` : ""}` }
+      }
+    }
+    const t0 = performance.now()
+    const run = await runCommand({
+      root: opts.root,
+      program: opts.argv[0],
+      args: opts.argv.slice(1),
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
+      maxOutputChars: 4096,
+    })
+    const dt = performance.now() - t0
+    if (run.spawnError) return { error: `${label} gagal spawn: ${run.spawnError}` }
+    if (run.timedOut) return { error: `${label} timeout (${opts.timeoutMs}ms)` }
+    if (run.aborted) return { error: `${label} dibatalkan` }
+    if (run.code !== 0) return { error: `${label} gagal (exit ${run.code}): ${run.output.trim().slice(-200)}` }
+    if (!warm) times.push(dt)
+  }
+  return { times }
 }
 
 const DEFAULT_OUTPUT_CHARS = 32000
