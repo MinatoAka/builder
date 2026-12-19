@@ -77,11 +77,44 @@ function decodeEntities(s: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_m, n) => String.fromCodePoint(parseInt(n, 16)))
 }
 
-/** Konversi HTML kasar ke markdown teks (bukan pengganti Readability penuh). */
+/** Teks polos kasar untuk mengukur substansi sebuah fragmen HTML. */
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+}
+
+/**
+ * Pilih konten utama: semua blok <article> (atau <main> bila tidak ada
+ * article) yang substansial (>= 120 karakter teks). Boilerplate di luar
+ * blok itu tidak pernah ikut — ini pemangkasan token yang sebenarnya,
+ * bukan sekadar pemformatan ulang. Tanpa kandidat yang layak,
+ * kembalikan HTML utuh (perilaku lama).
+ */
+function extractMainHtml(html: string): string {
+  const articles = [...html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/gi)]
+  const mains = articles.length ? [] : [...html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi)]
+  const picked = articles.length ? articles : mains
+  if (!picked.length) return html
+  const joined = picked.map((m) => m[1]).join("\n")
+  return stripTags(joined).length >= 120 ? joined : html
+}
+
+/**
+ * Konversi HTML ke markdown teks dengan ekstraksi konten utama.
+ * Bukan pengganti Readability penuh, tetapi boilerplate
+ * (nav/header/footer/aside/form/svg) dibuang sebelum konversi.
+ */
 export function htmlToMarkdown(html: string): string {
-  let s = html
+  const scoped = extractMainHtml(html)
+  let s = scoped
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(nav|aside|form|svg|video|picture|figure)[\s\S]*?<\/\1>/gi, "")
+  // header/footer hanya boilerplate di dokumen utuh; di dalam article
+  // header adalah tempat judul artikel, jadi pertahankan di jalur scoped.
+  if (scoped === html) {
+    s = s.replace(/<(header|footer)[\s\S]*?<\/\1>/gi, "")
+  }
+  s = s
     .replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, text) => {
       const t = text.replace(/<[^>]+>/g, "").trim()
       return t ? `[${t}](${href})` : href

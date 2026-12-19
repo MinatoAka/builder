@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import * as zlib from "node:zlib"
 import plugin, { detectBuilderGroups, normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
+import { htmlToMarkdown } from "../src/webfetch.ts"
 import { contrastRatio, parseRgb } from "../src/audit.ts"
 import { findAndroidTool, inspectApk, parseAndroidManifest } from "../src/apk.ts"
 import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
@@ -2261,6 +2262,29 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     } finally {
       cleanup()
     }
+  })
+
+  test("htmlToMarkdown: artikel menang atas boilerplate (karakter turun terukur)", () => {
+    const article = `<p>${"Isi artikel substantif tentang bot trading di Termux. ".repeat(10)}</p>`
+    const html = `<html><body><header><nav>Menu Navigasi ${"tautan ".repeat(40)}</nav></header><main><article><h1>Judul Artikel</h1>${article}</article></main><aside>Sidebar Promo ${"iklan ".repeat(40)}</aside><footer>Copyright 2026 Boilerplate ${"kaki ".repeat(40)}</footer></body></html>`
+    const out = htmlToMarkdown(html)
+    assert.match(out, /Judul Artikel/)
+    assert.match(out, /Isi artikel substantif/)
+    assert.doesNotMatch(out, /Menu Navigasi|Sidebar Promo|Copyright 2026/)
+    assert.ok(out.length < html.length * 0.5, `output ${out.length} harus < 50% dari html ${html.length}`)
+  })
+
+  test("htmlToMarkdown: tanpa article/main tetap buang nav/footer, konten tampil", () => {
+    const html = `<body><nav>${"menu ".repeat(30)}</nav><p>Konten halaman biasa yang tetap harus tampil.</p><footer>${"kaki ".repeat(30)}</footer></body>`
+    const out = htmlToMarkdown(html)
+    assert.match(out, /Konten halaman biasa/)
+    assert.doesNotMatch(out, /menu menu|kaki kaki/)
+  })
+
+  test("htmlToMarkdown: article mungil tidak menyembunyikan sisa halaman", () => {
+    const html = `<body><article><p>Pendek.</p></article><section><p>${"Bagian lain yang substansial dan harus tetap tampil di hasil akhir. ".repeat(6)}</p></section></body>`
+    const out = htmlToMarkdown(html)
+    assert.match(out, /Bagian lain yang substansial/)
   })
 
   test("builder_webfetch: retry 503, redirect, cookie jar sesi, rate-limit, cap byte", async () => {
