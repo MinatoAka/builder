@@ -325,7 +325,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh tiga tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh empat tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -341,6 +341,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_audit_web_security",
         "builder_backtest_sweep",
         "builder_bench",
+        "builder_bench_cmd",
         "builder_bench_compare",
         "builder_build_apk",
         "builder_build_web",
