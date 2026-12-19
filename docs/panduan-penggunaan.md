@@ -36,7 +36,7 @@ beserta contoh input/output nyata.
 | `builder_get_errors` | Mengambil error terfilter (bukan log mentah) | `{}` | `{ok, errors:[{file,line,message}]}` |
 | `builder_set_route` | Menyimpan route untuk screenshot berikutnya | `{route}` | `{ok, route}` |
 | `builder_set_theme` | Menyimpan tema light/dark untuk screenshot | `{theme}` | `{ok, theme}` |
-| `builder_list_files` | Melihat struktur file proyek | `{dir?}` | `{ok, files:[...]}` |
+| `builder_list_files` | Melihat struktur file proyek | `{dir?, ext?}` | `{ok, files:[...]}` |
 | `builder_build_web` | Build production web | `{}` | `{ok, dir}` |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle) | `{type?}` | `{ok, apk}` |
 
@@ -366,7 +366,7 @@ dengan memanggil tool ini dua kali, tanpa mengedit file tema.
 
 ## `builder_list_files` — lihat struktur proyek
 
-Input: `{}` atau `{ "dir": "src" }` → Output:
+Input: `{}` atau `{ "dir": "src" }` atau `{ "ext": ".go" }` → Output:
 
 ```json
 {"ok":true,"files":["src/","src/app.ts","src/components/","src/components/Button.tsx"]}
@@ -374,9 +374,14 @@ Input: `{}` atau `{ "dir": "src" }` → Output:
 
 - Path selalu relatif terhadap **root proyek** (bukan terhadap `dir`),
   direktori diakhiri `/`. Tanpa `dir`, seluruh proyek ditelusuri.
-- Yang **tidak** ditampilkan/ditelusuri: `node_modules`, `.git`, `dist`,
-  `build`, `.next`, `.nuxt`, `coverage`, dan semua direktori dotfile
-  (`.cache`, `.bun`, …). File dotfile seperti `.gitignore` tetap muncul.
+- Pada repo git, enumerasi memakai `git ls-files --exclude-standard`:
+  yang di-ignore `.gitignore`/`.ignore` tidak muncul, dan `.github/`
+  (workflow CI) tetap terlihat. Di luar repo git, fallback penelusuran
+  lokal melewatkan `node_modules`, `.git`, `dist`, `build`, `.next`,
+  `.nuxt`, `coverage`, dan direktori dotfile lain (`.cache`, `.bun`, …;
+  `.github` dikecualikan). File dotfile seperti `.gitignore` tetap muncul.
+- `ext` membatasi file ke satu ekstensi (mis. `".go"`); direktori
+  tetap disertakan sebagai penunjuk navigasi.
 - Symlink tidak diikuti penelusurannya.
 - Batas: kedalaman 6 dan maksimal 500 entri. Bila batas entri kena,
   balasan menyertakan `"truncated":true` — persempit dengan `dir`.

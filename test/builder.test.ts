@@ -593,6 +593,42 @@ describe("level 2: set_route / set_theme / list_files", () => {
       assert.equal(r.truncated, true)
     }
   })
+
+  test("list_files pada repo git menghormati .gitignore dan tetap menampilkan .github", () => {
+    const root = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "t@e.c")
+    git("config", "user.name", "T")
+    fs.mkdirSync(path.join(root, "generated"), { recursive: true })
+    fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true })
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, ".gitignore"), "generated/\n")
+    fs.writeFileSync(path.join(root, "generated", "junk.go"), "package x\n")
+    fs.writeFileSync(path.join(root, ".github", "workflows", "ci.yml"), "name: ci\n")
+    fs.writeFileSync(path.join(root, "src", "main.go"), "package main\n")
+    const r = listProjectFiles(root)
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.ok(r.files.includes(".github/workflows/ci.yml"), JSON.stringify(r.files))
+      assert.ok(r.files.includes("src/main.go"), JSON.stringify(r.files))
+      assert.ok(!r.files.some((f) => f.startsWith("generated/")), JSON.stringify(r.files))
+    }
+  })
+
+  test("list_files filter ext hanya menyertakan file dengan ekstensi itu", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "src", "a.go"), "package a\n")
+    fs.writeFileSync(path.join(root, "src", "b.md"), "# b\n")
+    fs.writeFileSync(path.join(root, "README.md"), "# r\n")
+    const r = listProjectFiles(root, undefined, { ext: "go" })
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.ok(r.files.includes("src/a.go"), JSON.stringify(r.files))
+      assert.ok(!r.files.some((f) => f.endsWith(".md")), JSON.stringify(r.files))
+    }
+  })
 })
 
 describe("level 3: build_web / build_apk", () => {

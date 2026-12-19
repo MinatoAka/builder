@@ -560,7 +560,8 @@ function buildTools(state: State) {
 
   const listFiles = async (input: any) => {
     const dir = typeof input?.dir === "string" ? input.dir : undefined
-    const r = listProjectFiles(root, dir)
+    const ext = typeof input?.ext === "string" && input.ext.trim() ? input.ext.trim() : undefined
+    const r = listProjectFiles(root, dir, ext ? { ext } : {})
     if (!r.ok) return jsonResult({ ok: false, files: [], error: r.error })
     const output: Record<string, unknown> = { ok: true, files: r.files }
     if (r.truncated) output.truncated = true
@@ -2855,11 +2856,12 @@ export default Plugin.define({
       editor.add({
         name: "list_files",
         description:
-          "List project files/directories as project-relative paths (node_modules/dist/.git excluded), so the model knows the structure without guessing filenames.",
+          "List project files/directories as project-relative paths, respecting .gitignore on git repos, so the model knows the structure without guessing filenames. Optional ext filters files by extension.",
         input: {
           type: "object",
           properties: {
             dir: { type: "string", description: "Optional sub-directory to list (default: project root)" },
+            ext: { type: "string", description: "Optional extension filter for files, e.g. .go (directories always included)" },
           },
           additionalProperties: false,
         },
