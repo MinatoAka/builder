@@ -353,3 +353,24 @@ proyek Vite apa pun, lalu minta model menjalankan
 `builder_preview` → `builder_screenshot` — file
 `<tmpdir>/builder-preview.png` harus tercipta dan gambarnya terlampir
 pada hasil tool.
+
+## v0.24.0 — builder_test_cmd terstruktur + grup intent test (2026-12-20)
+
+- Suite penuh pada commit `47a2a4c`: tests 113, suites 21, pass 113,
+  fail 0 (duration_ms 174541.478892); typecheck bersih; CI run
+  `50646825758` sukses.
+- `parseTestOutput` teruji persis untuk go test (--- PASS/FAIL + baris
+  paket), ringkasan jest ("Tests: 2 failed, 1 skipped, 10 passed,
+  13 total"), ringkasan pytest, diagnostic error TS (cap failures +
+  flag truncated), reporter spec Node (✔/✖ + "ℹ pass/fail"), dan TAP
+  ("# pass N").
+- Integrasi `builder_test_cmd` teruji: perintah gagal menghasilkan
+  `ok:false` + code 1 + baris kegagalan terpilih; ringkasan lulus
+  menghasilkan counts persis; timeout 1000 ms pada proses 5000 ms
+  menghasilkan `timed_out:true`; kind typecheck tanpa detektor gagal
+  jujur; auto-deteksi go.mod menjalankan `go test ./...` sungguhan
+  sampai lulus. Grup `test` terbukti tersembunyi di prompt coding dan
+  muncul pada niat "jalankan test".
+- Verifikasi mesin asli setelah tweak parser ringkasan Node:
+  `runTestCommand` pada repo otf melaporkan passed 69, failed 0,
+  total 69 — sama persis dengan jumlah test suite otf.
