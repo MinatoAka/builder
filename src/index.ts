@@ -35,6 +35,7 @@ import { clampScreenshotSize, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser } from "./cdp.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { listProjectFiles } from "./files.ts"
+import { detectTestCommand, runTestCommand, type TestKind } from "./test-run.ts"
 import {
   ansiColorStats,
   auditTuiText,
@@ -73,7 +74,7 @@ export interface BuilderOptions {
   forceOn: boolean
 }
 
-export type BuilderGroup = "build" | "audit" | "clean" | "tui" | "bench"
+export type BuilderGroup = "build" | "audit" | "clean" | "tui" | "bench" | "test"
 
 /**
  * Tool inti yang selalu tampil; sisanya per grup niat. Delapan tool
@@ -122,6 +123,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_tui_matrix",
   ],
   bench: ["builder_bench", "builder_bench_compare", "builder_bench_cmd", "builder_backtest_sweep"],
+  test: ["builder_test_cmd"],
 }
 
 // Intent disengaja sempit: hanya operasi berat eksplisit per grup yang
@@ -139,17 +141,20 @@ const TUI_INTENT =
   /\b(tui|tmux|ansi)\b|\bterminal\b[^.]{0,40}\b(capture|tangkap|screenshot|layar|render|audit|matrix|tema|theme|gradien|gradient)\b|\b(capture|tangkap|screenshot|render|audit|matrix)\b[^.]{0,24}\b(terminal|tui)\b/i
 const BENCH_INTENT =
   /\b(bench\w*|benchmark|backtest|sweep|bandingkan\s+(performa|kecepatan)|ukur\s+(performa|kecepatan|kinerja)|profiling|pprof)\b/i
+const TEST_INTENT =
+  /\b((jalankan|run|execute|exec|terapkan)\s+(test|tes|typecheck|tsc|go\s+vet|pytest|suite)|typecheck|tipe\s*check|go\s+vet|pytest\b|npm\s+test|go\s+test)\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text
-    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui|bench|backtest)\b[^,.;]*/gi, "")
-    .replace(/\bnot\s+(build|compile|audit|clean|tui|bench|backtest)\b[^,.;]*/gi, "")
+    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui|bench|backtest|test|typecheck)\b[^,.;]*/gi, "")
+    .replace(/\bnot\s+(build|compile|audit|clean|tui|bench|backtest|test|typecheck)\b[^,.;]*/gi, "")
   const groups: BuilderGroup[] = []
   if (BUILD_INTENT.test(unnegated)) groups.push("build")
   if (AUDIT_INTENT.test(unnegated)) groups.push("audit")
   if (CLEAN_INTENT.test(unnegated)) groups.push("clean")
   if (TUI_INTENT.test(unnegated)) groups.push("tui")
   if (BENCH_INTENT.test(unnegated)) groups.push("bench")
+  if (TEST_INTENT.test(unnegated)) groups.push("test")
   return groups
 }
 
@@ -2184,6 +2189,28 @@ function buildTools(state: State) {
     return jsonResult(output)
   }
 
+  const testCmdTool = async (input: any, ctx: any) => {
+    const argvOf = (v: unknown): string[] | undefined =>
+      Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.length > 0) ? (v as string[]) : undefined
+    const kindRaw = typeof input?.kind === "string" ? input.kind.trim().toLowerCase() : ""
+    const kind: TestKind = kindRaw === "typecheck" ? "typecheck" : "test"
+    let argv = argvOf(input?.command)
+    if (input?.command !== undefined && !argv) {
+      return jsonResult({ ok: false, kind, command: "", code: null, duration_ms: 0, timed_out: false, aborted: false, failures: [], failures_truncated: false, passed: null, failed: null, skipped: null, total: null, error: "command harus berupa array argv non-kosong, mis. [\"go\", \"test\", \"./...\"]" })
+    }
+    if (!argv) {
+      const detected = detectTestCommand(root, kind)
+      if ("error" in detected) {
+        return jsonResult({ ok: false, kind, command: "", code: null, duration_ms: 0, timed_out: false, aborted: false, failures: [], failures_truncated: false, passed: null, failed: null, skipped: null, total: null, error: detected.error })
+      }
+      argv = detected.argv
+    }
+    const timeoutMs = clampInt(input?.timeoutMs, 300000, 1000, 600000) ?? 300000
+    const maxFailures = clampInt(input?.maxFailures, 20, 1, 100) ?? 20
+    const report = await runTestCommand({ root, argv, kind, timeoutMs, signal: ctx?.signal, maxFailures })
+    return jsonResult({ ...report })
+  }
+
   const backtestSweepTool = async (input: any, ctx: any) => {
     const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
     const symbolsRaw = Array.isArray(input?.symbols) ? input.symbols : []
@@ -2617,7 +2644,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, worktree: worktreeTool, webfetch: webfetchTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool,
   }
 }
 
@@ -3678,6 +3705,44 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.benchCmd,
+      })
+      editor.add({
+        name: "test_cmd",
+        description:
+          "Run the test suite or typecheck as an argv command (no shell) and return a structured summary only: ok, kind, exit code, duration, passed/failed/skipped/total counts, and capped failure lines. Passing output is parsed streaming and never loaded whole. Without command, auto-detects go test / package.json scripts.test / pytest, or go vet / local tsc --noEmit for kind typecheck.",
+        input: {
+          type: "object",
+          properties: {
+            command: { type: "array", items: { type: "string" }, description: "Explicit argv, e.g. [\"go\", \"test\", \"./...\"] or [\"npm\", \"test\"] (default: auto-detect)" },
+            kind: { type: "string", enum: ["test", "typecheck"], description: "What is being run (default test); affects auto-detection only" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 600000, description: "Timeout in ms (default 300000)" },
+            maxFailures: { type: "integer", minimum: 1, maximum: 100, description: "Failure lines to keep (default 20)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            kind: { type: "string" },
+            command: { type: "string" },
+            code: { type: ["number", "null"] },
+            duration_ms: { type: "number" },
+            timed_out: { type: "boolean" },
+            aborted: { type: "boolean" },
+            passed: { type: ["number", "null"] },
+            failed: { type: ["number", "null"] },
+            skipped: { type: ["number", "null"] },
+            total: { type: ["number", "null"] },
+            failures: { type: "array", items: { type: "string" } },
+            failures_truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "kind", "command", "code", "duration_ms", "timed_out", "aborted", "passed", "failed", "skipped", "total", "failures", "failures_truncated"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.testCmd,
       })
       editor.add({
         name: "backtest_sweep",

@@ -7,7 +7,7 @@ mengutak-atik kodenya, bukan syarat pemakaian.
 
 ```
 src/
-  index.ts       Registrasi plugin V2, 35 tool, hook shell, wiring state
+  index.ts       Registrasi plugin V2, 36 tool, hook shell, wiring state
   errors.ts      Parser log → {file,line,message} + ErrorStore per sesi
   paths.ts       Path-guard: tujuan write harus di dalam root proyek
   syntax.ts      Cek syntax berlapis (Bun → TypeScript → vm.Script)

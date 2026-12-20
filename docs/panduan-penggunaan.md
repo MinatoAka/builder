@@ -846,6 +846,19 @@ pesanmu, atau `/builder-on`, untuk menampilkannya):
   adalah argv kedua dengan delta median terhadap main
   (`vs_main_percent`). Kegagalan run mana pun membatalkan
   pengukuran dengan error jelas.
+- **`builder_test_cmd`** `{command?:[argv], kind?: "test"|"typecheck",
+  timeoutMs?, maxFailures?}` → `{ok, kind, command, code, duration_ms,
+  timed_out, aborted, passed, failed, skipped, total, failures,
+  failures_truncated}` — menjalankan test suite/typecheck sebagai argv
+  tanpa shell dan melaporkan ringkasan terstruktur saja: output lulus
+  diparse streaming per baris (go test, ringkasan jest/vitest/pytest,
+  error TS) dan tidak pernah dimuat utuh ke konteks. Tanpa `command`,
+  auto-deteksi `go test ./...` dari go.mod, scripts.test dari
+  package.json (manager dari lockfile), atau pytest -q; untuk
+  `kind:"typecheck"` dari go.mod menjadi `go vet ./...` dan dari
+  tsconfig menjadi `tsc --noEmit` lokal. Tool ini tergate grup `test`:
+  muncul setelah niat test/typecheck terdeteksi atau lewat
+  `/builder-on`, bukan di sesi coding biasa.
 - **Env deterministik & resize**: `tui_capture` menerima `env`
   (objek `{KEY:"value"}`) yang diteruskan ke proses pane — mis.
   `{"NO_COLOR":"1"}` atau `{"TERM":"xterm-256color","COLORTERM":""}`

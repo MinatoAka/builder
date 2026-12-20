@@ -218,6 +218,9 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("jalankan backtest sweep sekarang"), ["bench"])
     assert.deepEqual(detectBuilderGroups("jalankan benchmark kecepatan"), ["bench"])
     assert.deepEqual(detectBuilderGroups("jangan bench dulu, coding saja"), [])
+    assert.deepEqual(detectBuilderGroups("jalankan test sekarang"), ["test"])
+    assert.deepEqual(detectBuilderGroups("tolong typecheck proyek ini"), ["test"])
+    assert.deepEqual(detectBuilderGroups("jangan test dulu, coding saja"), [])
   })
 
   test("/builder-on menyalakan semua grup per sesi; /builder-off mematikannya lagi", async () => {
@@ -325,7 +328,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh lima tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh enam tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -354,6 +357,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_screenshot",
         "builder_set_route",
         "builder_set_theme",
+        "builder_test_cmd",
         "builder_tui_audit",
         "builder_tui_capture",
         "builder_tui_gradient",
@@ -2195,6 +2199,96 @@ describe("builder TUI: audit murni + capture/keys via tmux", () => {
     })
     assert.equal(fail.ok, false)
     assert.match(fail.error, /gagal/)
+  })
+
+  test("parseTestOutput: go test, ringkasan jest/pytest, dan error TS terhitung", async () => {
+    const { parseTestOutput } = await import("../src/test-run.ts")
+    const go = parseTestOutput("--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.01s)\nFAIL\texample.com/x\t0.012s\nok  \texample.com/y\t0.020s\n")
+    assert.equal(go.passed, 2)
+    assert.equal(go.failed, 2) // --- FAIL + baris FAIL paket
+    assert.ok(go.failures.some((f: string) => f.includes("TestB")))
+
+    const jest = parseTestOutput("Tests:       2 failed, 1 skipped, 10 passed, 13 total\n")
+    assert.equal(jest.failed, 2)
+    assert.equal(jest.passed, 10)
+    assert.equal(jest.skipped, 1)
+    assert.equal(jest.total, 13)
+
+    const pytest = parseTestOutput("===== 1 failed, 4 passed in 0.52s =====\n")
+    assert.equal(pytest.failed, 1)
+    assert.equal(pytest.passed, 4)
+
+    const nodeSpec = parseTestOutput("✔ lulus satu (1.2ms)\n✖ gagal satu (2.3ms)\nℹ pass 1\nℹ fail 1\n")
+    assert.equal(nodeSpec.passed, 1)
+    assert.equal(nodeSpec.failed, 1)
+
+    const tap = parseTestOutput("# pass 69\n# fail 0\n")
+    assert.equal(tap.passed, 69)
+    assert.equal(tap.failed, 0)
+    assert.equal(tap.total, 69)
+
+    const ts = parseTestOutput("src/a.ts(3,5): error TS2322: Type 'string' is not assignable\n".repeat(25), 3)
+    assert.equal(ts.failed, 25)
+    assert.equal(ts.failures.length, 3)
+    assert.equal(ts.failures_truncated, true)
+  })
+
+  test("builder_test_cmd: gagal terstruktur, lulus dari ringkasan, timeout jujur, deteksi go.mod", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+
+    const failScript = "console.log('--- FAIL: TestFatal (0.01s)'); console.log('FAIL\\texample.com/x'); process.exitCode = 1"
+    const { parsed: fail } = await call("builder_test_cmd", { command: ["node", "-e", failScript] })
+    assert.equal(fail.ok, false, JSON.stringify(fail))
+    assert.equal(fail.code, 1)
+    assert.ok(fail.failed >= 1)
+    assert.ok(fail.failures.some((f: string) => f.includes("TestFatal")))
+    assert.ok(fail.duration_ms >= 0)
+
+    const { parsed: pass } = await call("builder_test_cmd", {
+      command: ["node", "-e", "console.log('Tests:       3 passed, 3 total')"],
+    })
+    assert.equal(pass.ok, true, JSON.stringify(pass))
+    assert.equal(pass.passed, 3)
+    assert.equal(pass.total, 3)
+
+    const { parsed: slow } = await call("builder_test_cmd", {
+      command: ["node", "-e", "setTimeout(() => {}, 5000)"],
+      timeoutMs: 1000,
+    })
+    assert.equal(slow.ok, false)
+    assert.equal(slow.timed_out, true)
+    assert.match(slow.error, /timeout/)
+
+    const { parsed: noDetect } = await call("builder_test_cmd", { kind: "typecheck" })
+    assert.equal(noDetect.ok, false)
+    assert.match(noDetect.error, /tidak ada go\.mod/)
+
+    // Auto-deteksi go.mod: suite Go sungguhan yang lulus.
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/t\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(root, "x_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestOk(t *testing.T) {}\n")
+    fs.writeFileSync(path.join(root, "x.go"), "package x\n")
+    const { parsed: goOut } = await call("builder_test_cmd", {})
+    assert.equal(goOut.ok, true, JSON.stringify(goOut))
+    assert.match(goOut.command, /go test/)
+  })
+
+  test("builder_test_cmd tersembunyi sampai niat test terdeteksi", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    assert.equal(typeof hooks.context, "function")
+    const mk = (sessionID: string, text: string) => ({
+      sessionID,
+      tools: { builder_test_cmd: {}, builder_write_file: {} },
+      messages: [{ role: "user", content: [{ type: "text", text }] }],
+    })
+    const coding = mk("t1", "tambahkan fitur login baru")
+    await hooks.context(coding)
+    assert.equal(coding.tools.builder_test_cmd, undefined)
+    assert.ok(coding.tools.builder_write_file)
+
+    const testing = mk("t1", "jalankan test sekarang")
+    await hooks.context(testing)
+    assert.ok(testing.tools.builder_test_cmd)
   })
 
   test("builder_bench merangkum ns/op dari go test -bench (atau jujur tanpa Go)", async () => {
