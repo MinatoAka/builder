@@ -20,6 +20,31 @@ export const BROWSER_NOT_FOUND_ERROR =
 /** Flag dasar bersama untuk semua peluncuran Chrome headless (screenshot & CDP). */
 export const CHROME_BASE_ARGS = ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars"]
 
+/** Anggaran piksel screenshot: token gambar model tumbuh bersama luas
+ * piksel, jadi dimensi dibatasi di satu tempat untuk semua jalur
+ * (opsi config, input per panggilan, dan turunan TUI). */
+export const SCREENSHOT_MAX_WIDTH = 1600
+export const SCREENSHOT_MAX_HEIGHT = 1200
+export const SCREENSHOT_MAX_PIXELS = 1_200_000
+const SCREENSHOT_MIN_WIDTH = 240
+const SCREENSHOT_MIN_HEIGHT = 200
+
+/** Jepit dimensi ke anggaran piksel; kelebihan diskalakan proporsional. */
+export function clampScreenshotSize(width: number, height: number): { width: number; height: number } {
+  let w = Math.round(width)
+  let h = Math.round(height)
+  if (!Number.isFinite(w) || w <= 0) w = 1280
+  if (!Number.isFinite(h) || h <= 0) h = 800
+  w = Math.min(SCREENSHOT_MAX_WIDTH, Math.max(SCREENSHOT_MIN_WIDTH, w))
+  h = Math.min(SCREENSHOT_MAX_HEIGHT, Math.max(SCREENSHOT_MIN_HEIGHT, h))
+  if (w * h > SCREENSHOT_MAX_PIXELS) {
+    const scale = Math.sqrt(SCREENSHOT_MAX_PIXELS / (w * h))
+    w = Math.max(SCREENSHOT_MIN_WIDTH, Math.floor(w * scale))
+    h = Math.max(SCREENSHOT_MIN_HEIGHT, Math.floor(h * scale))
+  }
+  return { width: w, height: h }
+}
+
 /** Susun argumen Chrome headless; diekspor agar bisa ditest tanpa browser. */
 export function buildScreenshotArgs(opts: {
   url: string
@@ -28,9 +53,10 @@ export function buildScreenshotArgs(opts: {
   height: number
   colorScheme?: string
 }): string[] {
+  const size = clampScreenshotSize(opts.width, opts.height)
   const args = [
     ...CHROME_BASE_ARGS,
-    `--window-size=${opts.width},${opts.height}`,
+    `--window-size=${size.width},${size.height}`,
     "--virtual-time-budget=5000",
   ]
   const scheme = opts.colorScheme?.trim().toLowerCase()

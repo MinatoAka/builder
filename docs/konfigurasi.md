@@ -66,8 +66,8 @@ Semua opsi opsional. Nilai dengan tipe salah diabaikan dan memakai default.
 | `previewPort` | number (1–65535) | — | Port default tool preview. Urutan penentuan port: input tool → opsi ini → `server.port` di `vite.config.*` → 5173 |
 | `previewTimeoutMs` | number | `15000` | Batas waktu menunggu dev server merespons setelah di-start |
 | `browserPath` | string | — | Path biner Chrome/Chromium untuk `builder_screenshot` |
-| `screenshotWidth` | number | `1280` | Lebar window virtual screenshot |
-| `screenshotHeight` | number | `800` | Tinggi window virtual screenshot |
+| `screenshotWidth` | number | `1280` | Lebar window virtual screenshot (dijepit: maks. 1600 & total maks. 1,2 MP) |
+| `screenshotHeight` | number | `800` | Tinggi window virtual screenshot (dijepit: maks. 1200 & total maks. 1,2 MP) |
 | `screenshotTimeoutMs` | number | `30000` | Batas waktu satu pengambilan screenshot |
 | `buildTimeoutMs` | number | `600000` | Batas waktu `builder_build_web` dan `builder_build_apk` (build APK bisa lama) |
 | `autoHide` | boolean | `true` | Sembunyikan grup build/audit/clean/tui/bench dari request model sampai niatnya terdeteksi (tool inti tetap selalu tampil). `false` = tampilkan semua selalu. |

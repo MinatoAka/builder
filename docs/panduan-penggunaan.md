@@ -252,6 +252,10 @@ Input (semua opsional):
   Diabaikan bila `url` diberikan. Bila keduanya kosong, route yang
   disimpan `builder_set_route` dipakai; tema yang disimpan
   `builder_set_theme` diterapkan lewat flag Chrome.
+- `width`/`height` — ukuran viewport per panggilan. Selalu dijepit ke
+  anggaran piksel screenshot (maks. 1600×1200 dan 1,2 MP; kelebihan
+  diskalakan proporsional) supaya biaya token gambar tidak meledak;
+  ukuran akhir dilaporkan di metadata hasil.
 
 Bila `url` tidak diberikan, preview dipastikan jalan dulu (probe, lalu
 auto-start bila opsi `autoStart` aktif). Hasilnya disimpan menimpa di
@@ -569,6 +573,26 @@ biner dilewati, maksimal 2000 file @1MB) untuk:
 
 Issue hanya berisi `file`/`line`/`type` — nilai secret **tidak pernah**
 ikut ke balasan. Maksimal 50 issue (`truncated:true` bila lebih).
+
+### `builder_audit_slop` `{dir?}` → `{ok, issues:[{file,line,type,severity}]}`
+
+Memindai file UI (`.ts/.tsx/.js/.jsx/.vue/.svelte/.html/.css/.scss`)
+untuk penanda visual AI-slop yang bisa diukur dari teks:
+
+- `purple_blue_gradient` — gradien ungu/biru generik (CSS
+  `linear-gradient` dengan keluarga ungu/hex template klasik, atau
+  kelas Tailwind `from/to-(purple|violet|indigo|fuchsia|blue)-*`).
+- `glassmorphism_heavy` — `backdrop-filter`/`backdrop-blur` empat
+  kali atau lebih dalam satu file.
+- `emoji_icon` — emoji dipakai sebagai ikon di teks UI.
+- `placeholder_copy` — Lorem ipsum, "your text here", "coming soon",
+  dan sejenisnya.
+- `generic_ai_copy` — frasa copy pemasaran generik AI ("seamless
+  experience", "elevate your", "supercharge your", …).
+
+Ini daftar periksa desain severity rendah–sedang, bukan vonis
+selera — gaya merek yang memang disengaja boleh mengabaikannya.
+Maksimal 50 issue.
 Fixture test dan contoh dokumentasi yang memakai kunci palsu memang
 akan ikut tertandai — nilai palsu yang disengaja itu konsekuensi
 scanner yang tidak bisa membaca niat.

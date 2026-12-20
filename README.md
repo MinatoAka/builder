@@ -53,6 +53,7 @@ saja (~1,3rb token aproksimasi), sisanya nol biaya di sesi biasa.
 | `builder_audit_accessibility` | Cek tap target <44px, font <12px, dan gambar tanpa `alt`. |
 | `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
 | `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`). |
+| `builder_audit_slop` | Cek penanda visual AI-slop: gradien ungu-biru generik, glassmorphism berlebihan, emoji ikon, copy placeholder/pemasaran generik. |
 | `builder_audit_deps` | Cek dependensi web (npm/pnpm) dan Go yang usang/kena CVE. |
 | `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis dan/atau dari preview. |
 | `builder_audit_apk_security` | Cek keamanan APK: permission berbahaya, komponen exported, cleartext traffic, debuggable. |
@@ -99,7 +100,7 @@ builder/
 │   ├── webfetch.ts            Fetch teroptimasi: retry/rate-limit/cookie/cap + ekstraksi konten utama
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       107 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier)
+├── test/builder.test.ts       109 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

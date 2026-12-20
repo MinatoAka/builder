@@ -221,6 +221,82 @@ export function scanSecrets(root: string, dirInput?: string): { issues: SecretIs
   return { issues, truncated }
 }
 
+// --- audit_slop --------------------------------------------------------------
+// Penanda visual "AI slop" yang paling khas dan terukur dari teks:
+// gradien ungu-biru generik, glassmorphism di mana-mana, emoji sebagai
+// ikon, dan copy placeholder kosong. Daftar periksa desain (severity
+// rendah–sedang), bukan vonis selera — produk yang sengaja memakai
+// gaya itu boleh mengabaikannya.
+
+export interface SlopIssue {
+  file: string
+  line: number
+  type: string
+  severity: "low" | "medium"
+}
+
+const SLOP_PATTERNS: { type: string; severity: "low" | "medium"; regex: RegExp }[] = [
+  {
+    type: "purple_blue_gradient",
+    severity: "medium",
+    regex: /linear-gradient\([^)]*(purple|violet|indigo|fuchsia|#667eea|#764ba2|#8b5cf6|#7c3aed|#6366f1)/i,
+  },
+  {
+    type: "purple_blue_gradient",
+    severity: "medium",
+    regex: /bg-gradient-to-\w+[^"']*\b(from|to|via)-(purple|violet|indigo|fuchsia|blue)-\d+/,
+  },
+  { type: "emoji_icon", severity: "low", regex: /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u },
+  { type: "placeholder_copy", severity: "medium", regex: /\b(lorem ipsum|your text here|feature one|placeholder text|coming soon)\b/i },
+  {
+    type: "generic_ai_copy",
+    severity: "low",
+    regex: /\b(seamless experience|elevate your|unlock the power|supercharge your|game-changing|revolutionize your|effortless experience)\b/i,
+  },
+]
+
+const SLOP_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".html", ".htm", ".css", ".scss"])
+
+export function scanSlop(root: string, dirInput?: string): { issues: SlopIssue[]; truncated: boolean; error?: string } {
+  const walked = walkScanFiles(root, dirInput, { extensions: SLOP_EXTS })
+  if (!walked.ok) return { issues: [], truncated: false, error: walked.error }
+
+  const issues: SlopIssue[] = []
+  const seen = new Set<string>()
+  let truncated = walked.truncated
+  const push = (file: string, line: number, type: string, severity: "low" | "medium") => {
+    const key = `${file}:${line}:${type}`
+    if (seen.has(key)) return
+    seen.add(key)
+    if (issues.length >= 50) {
+      truncated = true
+      return
+    }
+    issues.push({ file, line, type, severity })
+  }
+
+  for (const f of walked.files) {
+    const lines = readTextLines(f.abs)
+    if (!lines) continue
+    let glassCount = 0
+    let glassFirstLine = 0
+    lines.forEach((lineText, idx) => {
+      const line = idx + 1
+      if (/backdrop-filter|backdrop-blur/.test(lineText)) {
+        glassCount++
+        if (glassFirstLine === 0) glassFirstLine = line
+      }
+      for (const p of SLOP_PATTERNS) {
+        if (p.regex.test(lineText)) push(f.rel, line, p.type, p.severity)
+      }
+    })
+    // Glassmorphism sekali-dua adalah pilihan; empat lebih adalah gaya default.
+    if (glassCount >= 4) push(f.rel, glassFirstLine, "glassmorphism_heavy", "low")
+    if (truncated && issues.length >= 50) break
+  }
+  return { issues, truncated }
+}
+
 // --- audit_web_security ------------------------------------------------------
 
 export interface WebSecurityIssue {

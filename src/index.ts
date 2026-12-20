@@ -26,12 +26,12 @@ import {
 } from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
 import { inspectApk, inspectApkSecurity } from "./apk.ts"
-import { auditWebRemote, scanSecrets, scanWebSecurityStatic } from "./security.ts"
+import { auditWebRemote, scanSecrets, scanSlop, scanWebSecurityStatic } from "./security.ts"
 import { auditDependencies } from "./deps.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
-import { takeScreenshot } from "./screenshot.ts"
+import { clampScreenshotSize, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser } from "./cdp.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { listProjectFiles } from "./files.ts"
@@ -104,6 +104,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_audit_accessibility",
     "builder_audit_performance",
     "builder_audit_secrets",
+    "builder_audit_slop",
     "builder_audit_deps",
     "builder_audit_web_security",
     "builder_audit_apk",
@@ -170,8 +171,8 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     previewPort: port,
     previewTimeoutMs: num(o.previewTimeoutMs, 15000),
     browserPath: typeof o.browserPath === "string" && o.browserPath.trim() ? o.browserPath.trim() : undefined,
-    screenshotWidth: num(o.screenshotWidth, 1280),
-    screenshotHeight: num(o.screenshotHeight, 800),
+    screenshotWidth: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).width,
+    screenshotHeight: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).height,
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
     buildTimeoutMs: num(o.buildTimeoutMs, 600000),
     autoHide: o.autoHide !== false,
@@ -486,12 +487,16 @@ function buildTools(state: State) {
     )
     if (!target) return jsonResult({ ok: false, file: "", error: "url harus http/https atau route relatif" })
 
+    const { width, height } = clampScreenshotSize(
+      clampInt(input?.width, options.screenshotWidth, 240, 3000) ?? options.screenshotWidth,
+      clampInt(input?.height, options.screenshotHeight, 200, 2400) ?? options.screenshotHeight,
+    )
     const outFile = path.join(os.tmpdir(), "builder-preview.png")
     const r = await takeScreenshot({
       url: target,
       outFile,
-      width: options.screenshotWidth,
-      height: options.screenshotHeight,
+      width,
+      height,
       timeoutMs: options.screenshotTimeoutMs,
       browserPath: options.browserPath,
       colorScheme: state.theme,
@@ -504,7 +509,7 @@ function buildTools(state: State) {
         { type: "text" as const, text: JSON.stringify({ ok: true, file: r.file }) },
         { type: "file" as const, uri: pathToFileURL(r.file).href, mime: "image/png", name: "preview.png" },
       ],
-      metadata: { builder: { url: target, ...(state.theme ? { theme: state.theme } : {}) } },
+      metadata: { builder: { url: target, width, height, ...(state.theme ? { theme: state.theme } : {}) } },
     }
   }
 
@@ -873,6 +878,15 @@ function buildTools(state: State) {
   const auditSecrets = async (input: any) => {
     const dir = typeof input?.dir === "string" ? input.dir : undefined
     const r = scanSecrets(root, dir)
+    if (r.error) return jsonResult({ ok: false, issues: [], error: r.error })
+    const output: Record<string, unknown> = { ok: true, issues: r.issues }
+    if (r.truncated) output.truncated = true
+    return jsonResult(output)
+  }
+
+  const auditSlop = async (input: any) => {
+    const dir = typeof input?.dir === "string" ? input.dir : undefined
+    const r = scanSlop(root, dir)
     if (r.error) return jsonResult({ ok: false, issues: [], error: r.error })
     const output: Record<string, unknown> = { ok: true, issues: r.issues }
     if (r.truncated) output.truncated = true
@@ -1619,8 +1633,10 @@ function buildTools(state: State) {
     } else {
       outAbs = path.join(os.tmpdir(), `builder-tui-${crypto.randomBytes(4).toString("hex")}.png`)
     }
-    const width = clampInt(input?.width, Math.min(2400, colsDetected * 9 + 48), 240, 3000) ?? 800
-    const height = clampInt(input?.height, Math.min(2000, lines.length * 21 + 48), 200, 2400) ?? 600
+    const { width, height } = clampScreenshotSize(
+      clampInt(input?.width, Math.min(2400, colsDetected * 9 + 48), 240, 3000) ?? 800,
+      clampInt(input?.height, Math.min(2000, lines.length * 21 + 48), 200, 2400) ?? 600,
+    )
     const shot = await screenshotScreenText(screenText, outAbs, {
       width,
       height,
@@ -2600,7 +2616,7 @@ function buildTools(state: State) {
     auditContrast: domAudit("contrast"),
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
-    auditSecrets, auditDeps, auditWebSecurity, auditApkSecurity,
+    auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
     tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, worktree: worktreeTool, webfetch: webfetchTool,
   }
 }
@@ -2752,7 +2768,7 @@ export default Plugin.define({
       editor.add({
         name: "write_file",
         description:
-          "Write a UI/painter file inside the project after path and JS/TS syntax validation. Prefer this over generic write for UI code.",
+          "Write a UI/painter file inside the project after path and JS/TS syntax validation. Prefer this over generic write for UI code. Avoid generic AI-slop aesthetics (purple-blue gradients, glassmorphism everywhere, emoji icons, placeholder copy); builder_audit_slop flags them afterward.",
         input: {
           type: "object",
           properties: {
@@ -2805,12 +2821,14 @@ export default Plugin.define({
       editor.add({
         name: "screenshot",
         description:
-          "Take a PNG screenshot of the running preview and return the image so the model can see the UI. Without url/route it uses the route/theme set by builder_set_route/builder_set_theme.",
+          "Take a PNG screenshot of the running preview and return the image so the model can see the UI. Without url/route it uses the route/theme set by builder_set_route/builder_set_theme. Image size is clamped to a pixel budget (max 1600x1200, 1.2MP) so screenshot token cost stays bounded.",
         input: {
           type: "object",
           properties: {
             url: { type: "string", description: "Absolute http(s) URL, or a route like /canvas" },
             route: { type: "string", description: "Route on the preview server, e.g. /canvas (ignored if url given)" },
+            width: { type: "integer", minimum: 240, maximum: 1600, description: "Viewport width (default: screenshotWidth option, clamped to pixel budget)" },
+            height: { type: "integer", minimum: 200, maximum: 1200, description: "Viewport height (default: screenshotHeight option, clamped to pixel budget)" },
           },
           additionalProperties: false,
         },
@@ -3167,6 +3185,42 @@ export default Plugin.define({
         execute: tools.auditSecrets,
       })
       editor.add({
+        name: "audit_slop",
+        description:
+          "Statically scan UI files for generic AI-slop patterns: purple-blue gradients, glassmorphism-heavy styling, emoji used as icons, placeholder copy, and generic AI marketing phrases. Design checklist (low/medium), not a verdict — deliberate brand styles may ignore it.",
+        input: {
+          type: "object",
+          properties: { dir: { type: "string", description: "Optional sub-directory to scan (default: project root)" } },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  file: { type: "string" },
+                  line: { type: "integer", minimum: 1 },
+                  type: { type: "string" },
+                  severity: { type: "string", enum: ["low", "medium"] },
+                },
+                required: ["file", "line", "type", "severity"],
+                additionalProperties: false,
+              },
+            },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditSlop,
+      })
+      editor.add({
         name: "audit_deps",
         description:
           "Audit dependencies for known vulnerabilities and outdated versions: web via npm/pnpm audit+outdated, Go via go list -m -u and govulncheck when available.",
@@ -3469,8 +3523,8 @@ export default Plugin.define({
             screen: { type: "string", description: "Screen text (ANSI honored) to screenshot instead of a live session" },
             outFile: { type: "string", description: "PNG path inside the project (default: temp dir)" },
             title: { type: "string" },
-            width: { type: "integer", minimum: 240, maximum: 3000 },
-            height: { type: "integer", minimum: 200, maximum: 2400 },
+            width: { type: "integer", minimum: 240, maximum: 1600 },
+            height: { type: "integer", minimum: 200, maximum: 1200 },
             compare: { type: "boolean", description: "Session only: diff vs previous screenshot of this session (changed lines/cells + previous file)" },
           },
           additionalProperties: false,

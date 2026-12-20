@@ -23,7 +23,7 @@ import { cleanProject } from "../src/clean.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
-import { buildScreenshotArgs, findBrowser, takeScreenshot } from "../src/screenshot.ts"
+import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
 import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -325,7 +325,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh empat tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh lima tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -338,6 +338,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_audit_layout",
         "builder_audit_performance",
         "builder_audit_secrets",
+        "builder_audit_slop",
         "builder_audit_web_security",
         "builder_backtest_sweep",
         "builder_bench",
@@ -1446,6 +1447,48 @@ describe("audit fixes: paths/errors/syntax/preview/screenshot/clean", () => {
       else process.env.HOME = prevHomeDir
       process.env.PATH = prevPath
     }
+  })
+})
+
+describe("screenshot pixel budget + audit_slop", () => {
+  test("clampScreenshotSize membatasi dimensi dan total piksel", () => {
+    assert.deepEqual(clampScreenshotSize(1280, 800), { width: 1280, height: 800 })
+    const big = clampScreenshotSize(3000, 2400)
+    assert.ok(big.width <= 1600 && big.height <= 1200, JSON.stringify(big))
+    assert.ok(big.width * big.height <= 1_200_000, JSON.stringify(big))
+    assert.deepEqual(clampScreenshotSize(100, 100), { width: 240, height: 200 })
+    const args = buildScreenshotArgs({ url: "http://127.0.0.1/", outFile: "/tmp/x.png", width: 4000, height: 3000 })
+    const win = args.find((a) => a.startsWith("--window-size="))
+    assert.ok(win, args.join(" "))
+    const [w, h] = win!.slice("--window-size=".length).split(",").map(Number)
+    assert.ok(w * h <= 1_200_000, win!)
+  })
+
+  test("builder_audit_slop menandai gradien ungu, emoji ikon, placeholder, dan glass berat", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "src", "page.tsx"),
+      [
+        'export const Page = () => (<div className="bg-gradient-to-r from-purple-500 to-blue-500 backdrop-blur-sm">',
+        "  <span>🚀 Launch</span>",
+        "  <p>Lorem ipsum dolor sit amet</p>",
+        '  <p className="backdrop-blur">a</p>',
+        '  <p className="backdrop-blur">b</p>',
+        '  <p className="backdrop-blur">c</p>',
+        "</div>)",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "src", "clean.tsx"), "export const Clean = () => <p>Halo dunia</p>\n")
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_audit_slop", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    const types = parsed.issues.map((i: any) => i.type)
+    assert.ok(types.includes("purple_blue_gradient"), JSON.stringify(types))
+    assert.ok(types.includes("emoji_icon"), JSON.stringify(types))
+    assert.ok(types.includes("placeholder_copy"), JSON.stringify(types))
+    assert.ok(types.includes("glassmorphism_heavy"), JSON.stringify(types))
+    assert.ok(!parsed.issues.some((i: any) => i.file === "src/clean.tsx"), JSON.stringify(parsed.issues))
   })
 })
 
