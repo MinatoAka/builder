@@ -779,7 +779,9 @@ pesanmu, atau `/builder-on`, untuk menampilkannya):
   dengan flag `truncated`. Bentuknya sengaja **mini-browser tanpa
   mesin browser**: request HTTP polos, JavaScript halaman tidak
   pernah dieksekusi, hanya GET, URL berkredensial ditolak, dan teks
-  HTML dikonversi kasar ke markdown (script/style dibuang) — ringan
+  HTML dikonversi ke markdown dengan ekstraksi konten utama
+  (blok article/main yang substansial menang; nav/header/footer/
+  aside/form dibuang sebelum konversi) — ringan
   di device lemah dan aman sebagai data untuk AI, bukan permukaan
   eksekusi. DoH sengaja tidak didukung di sini (resolusi mengikuti
   sistem). Bila respons mentok di challenge Cloudflare
