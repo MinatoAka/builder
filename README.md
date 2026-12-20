@@ -15,10 +15,22 @@
 > capture/audit/matrix tools. Heavy tool groups stay hidden until their
 > intent is detected. Full documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) berisi empat tool khusus builder UI/painter:
-tulis file dengan validasi, cek/start preview, screenshot yang benar-benar
-dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
-`{ok, ...}` — bukan log mentah yang menguap jadi token.
+Plugin server OpenCode (V2) berisi 34 tool untuk pekerjaan builder
+UI/TUI: tulis file tervalidasi, preview dan screenshot, audit layout/
+keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
+webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
+kecil `{ok, ...}` — bukan log mentah yang menguap jadi token.
+
+## Auto-hide per grup
+
+Hanya 10 tool inti yang selalu tampil (`write_file`, `preview`,
+`screenshot`, `get_errors`, `list_files`, `check_painter`, `set_route`,
+`set_theme`, `worktree`, `webfetch`). Sisanya per grup — build, audit,
+clean, tui, bench — disembunyikan dari request model sampai niatnya
+terdeteksi dari pesanmu (dan menempel per sesi), atau lewat
+**`/builder-on`** / **`forceOn: true`**; **`autoHide: false`** mematikan
+penyembunyian. Beban skema selalu-tampilnya terukur: 10 tool inti itu
+saja (~1,3rb token aproksimasi), sisanya nol biaya di sesi biasa.
 
 ## Fitur
 
@@ -31,7 +43,7 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_get_errors` | Error build/syntax sebagai daftar rapi `{file, line, message}` (maks. 20) dari validasi write, log shell, buffer preview, dan probe Vite. |
 | `builder_set_route` | Simpan route yang akan dibuka screenshot berikutnya (mis. `/camp/1`) — AI tidak nebak URL. |
 | `builder_set_theme` | Simpan tema `light`/`dark` untuk screenshot (emulasi `prefers-color-scheme` Chrome) — tes dua tema tanpa edit file tema. |
-| `builder_list_files` | Lihat struktur proyek (path relatif, direktori berat dikecualikan) — AI tidak nebak nama file. |
+| `builder_list_files` | Lihat struktur proyek sadar-gitignore (path relatif) dengan filter opsional `ext`/`pattern` (smart-case)/`type` — AI tidak nebak nama file. |
 | `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
 | `builder_clean` | Bersihkan output dir web terdeteksi (`dist/` dst.), `node_modules/.vite`, dan cache preview/build lain. Source tidak disentuh. |
@@ -44,6 +56,20 @@ dilihat model, dan daftar error terfilter. Semua tool membalikkan JSON kecil
 | `builder_audit_deps` | Cek dependensi web (npm/pnpm) dan Go yang usang/kena CVE. |
 | `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis dan/atau dari preview. |
 | `builder_audit_apk_security` | Cek keamanan APK: permission berbahaya, komponen exported, cleartext traffic, debuggable. |
+| `builder_bench` | Benchmark Go berulang (≥5 sampel): median/min/mean ns/op + CV/`noisy` (outlier dibuang dari mean/CV), median B/op + allocs/op. |
+| `builder_bench_compare` | Bandingkan benchmark Go antar-ref di worktree terisolasi (sampel sama): delta median + gate alokasi, pprof top opsional dari run head. |
+| `builder_bench_cmd` | Ukur perintah arbitrer (argv tanpa shell) berulang: warmup dibuang, outlier dibuang, median/min/mean/stddev ms + delta vs perintah pembanding. |
+| `builder_backtest_sweep` | Sweep CLI backtest atas grid config pada salinan temp (asli tak tersentuh): tabel ringkas hasil + flag overfit split-half. |
+| `builder_worktree` | Isolasi kerja paralel via git worktree: create/list/remove yang terdaftar saja. |
+| `builder_webfetch` | Fetch GET teroptimasi: retry 429/5xx, rate-limit per host, cookie jar sesi, cap byte, HTML→markdown dengan ekstraksi konten utama; tantangan Cloudflare jatuh ke browser headless. |
+| `builder_tui_capture` | Tangkap layar sesi TUI tmux (ANSI, tunggu pola, sandbox opsional) untuk mata model. |
+| `builder_tui_keys` | Kirim key/mouse SGR ke sesi TUI tmux. |
+| `builder_tui_audit` | Audit teks terminal: warna ANSI, lebar tampil, highlighting. |
+| `builder_tui_render` | Render HTML dari capture TUI untuk inspeksi visual. |
+| `builder_tui_gradient` | Uji gradien ANSI + snippet Go gradien. |
+| `builder_tui_screenshot` | Screenshot PNG sesi TUI via browser headless. |
+| `builder_tui_theme_audit` | Audit tema terminal: kontras dan keamanan colorblind. |
+| `builder_tui_matrix` | Matriks TUI: banyak tema/ukuran/skenario dalam satu panggilan. |
 
 ## Struktur
 
@@ -59,7 +85,7 @@ builder/
 │   ├── preview.ts             Probe HTTP, deteksi port/script, auto-start dev server
 │   ├── screenshot.ts          Cari browser + Chrome headless --screenshot
 │   ├── files.ts               Penelusuran struktur proyek untuk list_files
-│   ├── build.ts               Eksekusi build web/APK + deteksi artefak
+│   ├── build.ts               Eksekusi build web/APK + parse/agregasi bench Go
 │   ├── painter.ts             Dispatch cek painter: JS/TS atau SVG/XML
 │   ├── svg.ts                 Validator XML/SVG (tag, atribut, entitas, root)
 │   ├── clean.ts               Penghapusan artefak/cache untuk builder_clean
@@ -70,6 +96,7 @@ builder/
 │   ├── deps.ts                Audit dependensi npm/pnpm & Go
 │   ├── process.ts             Helper kill process-group bersama
 │   ├── http.ts                Fetch dengan timeout bersama
+│   ├── webfetch.ts            Fetch teroptimasi: retry/rate-limit/cookie/cap + ekstraksi konten utama
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
 ├── test/builder.test.ts       107 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier)
