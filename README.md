@@ -30,7 +30,8 @@ clean, tui, bench — disembunyikan dari request model sampai niatnya
 terdeteksi dari pesanmu (dan menempel per sesi), atau lewat
 **`/builder-on`** / **`forceOn: true`**; **`autoHide: false`** mematikan
 penyembunyian. Beban skema selalu-tampilnya terukur: 10 tool inti itu
-saja (~1,3rb token aproksimasi), sisanya nol biaya di sesi biasa.
+saja (6.377 char nama+deskripsi+input, ~1,6rb token aproksimasi),
+sisanya nol biaya di sesi biasa.
 
 ## Fitur
 
