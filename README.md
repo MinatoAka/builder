@@ -130,4 +130,4 @@ ringkasan. Isinya:
 - [Troubleshooting](docs/troubleshooting.md) — gejala umum dan perbaikan
 - [Hasil Test & Verifikasi](docs/hasil-test.md) — bukti test otomatis dan smoke test runtime
 
-Lisensi: MIT ([LICENSE](LICENSE)).
+Lisensi: MIT ([LICENSE](LICENSE)); lisensi tambahan MITNC (MIT + No Claude) di [LICENSE-MITNC](LICENSE-MITNC).
