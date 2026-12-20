@@ -15,7 +15,7 @@
 > capture/audit/matrix tools. Heavy tool groups stay hidden until their
 > intent is detected. Full documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) berisi 34 tool untuk pekerjaan builder
+Plugin server OpenCode (V2) berisi 35 tool untuk pekerjaan builder
 UI/TUI: tulis file tervalidasi, preview dan screenshot, audit layout/
 keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
 webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
@@ -79,7 +79,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 34 tool, hook shell + auto-hide per grup
+│   ├── index.ts               Registrasi plugin, 35 tool, hook shell + auto-hide per grup
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -100,7 +100,7 @@ builder/
 │   ├── webfetch.ts            Fetch teroptimasi: retry/rate-limit/cookie/cap + ekstraksi konten utama
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       109 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel)
+├── test/builder.test.ts       110 test (pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
