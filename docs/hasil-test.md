@@ -387,7 +387,7 @@ pada hasil tool.
   terpisah, jadi tidak ada cakupan yang hilang dari gerbang rilis.
 - Verifikasi: suite lambat dengan `BUILDER_TEST_SLOW=1` → tests 37,
   pass 37, fail 0; suite cepat 76/76; typecheck bersih. Total tetap
-  113 test (76 + 37).
+  113 test (76 + 37) — total saat itu; v0.25.0 menaikkan total ke 115.
 
 ## v0.25.0 — audit keamanan runtime web (CDP) (2026-12-21)
 

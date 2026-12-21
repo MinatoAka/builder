@@ -19,16 +19,18 @@ src/
   svg.ts         Validator XML/SVG: tag seimbang, atribut, entitas, root <svg>
   clean.ts       Target & penghapusan artefak/cache untuk builder_clean
   audit.ts       Script audit DOM (layout/kontras/aksesibilitas) + rasio kontras
-  cdp.ts         Launcher Chrome headless + klien DevTools Protocol minimal
+  cdp.ts         Launcher Chrome headless + klien DevTools Protocol minimal (+ koleksi jaringan opsional)
   apk.ts         Inspeksi APK: ZIP, parser AXML, dan jalur aapt2/aapt
   security.ts    Walker file bersama + scanner secrets & keamanan web
+  runtime-security.ts Analisis runtime CDP: header aktual, flag cookie, resource dimuat
   deps.ts        Audit dependensi web (npm/pnpm) & Go
   process.ts     Kill process-group bersama (preview/build/CDP)
   http.ts        Fetch dengan timeout & sinyal bersama
   tui.ts         Sesi tmux untuk capture/keys/audit layar TUI
   viteconfig.ts  Daftar nama file config Vite
 test/
-  builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli
+  builder.test.ts  Pure logic + wiring mock ctx + preview auto-start asli (cepat)
+  builder-slow.test.ts  Suite TUI/bench lambat — hanya CI atau BUILDER_TEST_SLOW=1
 ```
 
 Plugin memakai API server V2 dari `@opencode/plugin`

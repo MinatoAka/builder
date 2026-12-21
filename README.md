@@ -93,9 +93,10 @@ builder/
 │   ├── svg.ts                 Validator XML/SVG (tag, atribut, entitas, root)
 │   ├── clean.ts               Penghapusan artefak/cache untuk builder_clean
 │   ├── audit.ts               Script audit DOM (layout/kontras/aksesibilitas)
-│   ├── cdp.ts                 Klien Chrome DevTools minimal (launch + evaluate)
+│   ├── cdp.ts                 Klien Chrome DevTools minimal (launch + evaluate + koleksi jaringan opsional)
 │   ├── apk.ts                 Inspeksi APK: ZIP + parser AXML + aapt2
 │   ├── security.ts            Scanner secrets + pola keamanan web statis/remote
+│   ├── runtime-security.ts    Audit runtime CDP: header aktual, flag cookie, resource dimuat
 │   ├── deps.ts                Audit dependensi npm/pnpm & Go
 │   ├── process.ts             Helper kill process-group bersama
 │   ├── http.ts                Fetch dengan timeout bersama
