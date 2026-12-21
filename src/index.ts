@@ -27,6 +27,7 @@ import {
 import { runDomAudit, type AuditKind } from "./audit.ts"
 import { inspectApk, inspectApkSecurity } from "./apk.ts"
 import { auditWebRemote, scanSecrets, scanSlop, scanWebSecurityStatic } from "./security.ts"
+import { auditRuntimeSecurity } from "./runtime-security.ts"
 import { auditDependencies } from "./deps.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
@@ -919,6 +920,7 @@ function buildTools(state: State) {
         issues.push(i)
       }
     }
+    let runtime: unknown
 
     if (dir !== undefined || (!routeRaw && !state.route)) {
       const scanned = scanWebSecurityStatic(root, dir)
@@ -932,8 +934,37 @@ function buildTools(state: State) {
       const remote = await auditWebRemote(target.url, routeRaw ?? state.route ?? "/", ctx?.signal)
       merge(remote.issues as typeof issues)
       if (remote.error) return jsonResult({ ok: false, issues, error: remote.error })
+
+      // Audit runtime di browser yang sedang jalan: header respons
+      // aktual, flag cookie, resource yang benar-benar dimuat, dan
+      // permukaan DOM (script inline/handler/iframe). Hanya dengan
+      // route — tanpa browser, jalur statis/remote di atas tetap jalan.
+      const rt = await auditRuntimeSecurity({
+        url: target.url,
+        width: options.screenshotWidth,
+        height: options.screenshotHeight,
+        colorScheme: state.theme,
+        timeoutMs: options.screenshotTimeoutMs,
+        browserPath: options.browserPath,
+        signal: ctx?.signal,
+      })
+      if (rt.ok) {
+        runtime = rt
+        for (const ri of rt.issues) {
+          issues.push({
+            type: ri.type,
+            file: ri.url ?? routeRaw ?? state.route ?? "/",
+            line: 0,
+            severity: ri.severity,
+          } as (typeof issues)[number])
+        }
+      } else if (/tidak ditemukan|browser/i.test(rt.error ?? "")) {
+        runtime = { skipped: true, reason: rt.error }
+      } else {
+        return jsonResult({ ok: false, issues, error: rt.error })
+      }
     }
-    return jsonResult({ ok: true, issues })
+    return jsonResult({ ok: true, issues, ...(runtime !== undefined ? { runtime } : {}) })
   }
 
   const auditApkSecurity = async (input: any) => {
@@ -3268,7 +3299,7 @@ export default Plugin.define({
       editor.add({
         name: "audit_web_security",
         description:
-          "Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, route for the running preview, or both. For hardcoded secrets use builder_audit_secrets; for general code-security patterns use reviewer_security.",
+          "Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, route for the running preview, or both. With a route it also runs a runtime audit in headless Chrome: actual response headers (CSP enforced vs report-only, HSTS, nosniff, framing), cookie flags set at runtime, mixed content and third-party scripts actually loaded, inline scripts/handlers and embedded frames. For hardcoded secrets use builder_audit_secrets; for general code-security patterns use reviewer_security.",
         input: {
           type: "object",
           properties: {

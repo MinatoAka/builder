@@ -1648,6 +1648,103 @@ describe("level 5: audit_web_security", () => {
       server.close()
     }
   })
+
+  test("runtime: header HTTPS, flag cookie, mixed content, dan script pihak ketiga terdeteksi", async () => {
+    const { analyzeRuntimeCookies, analyzeRuntimeHeaders, analyzeRuntimeRequests, parseSetCookieAttrs } = await import("../src/runtime-security.ts")
+
+    // HTTPS tanpa header keamanan sama sekali
+    const bare = analyzeRuntimeHeaders("https://app.example.com/", {})
+    const bareTypes = bare.map((i) => i.type)
+    assert.ok(bareTypes.includes("missing_csp"))
+    assert.ok(bareTypes.includes("missing_hsts"))
+    assert.ok(bareTypes.includes("missing_nosniff"))
+    assert.ok(bareTypes.includes("clickjacking_surface"))
+
+    // CSP report-only tidak menegakkan apa pun
+    const ro = analyzeRuntimeHeaders("https://app.example.com/", { "content-security-policy-report-only": "default-src 'self'" })
+    assert.ok(ro.some((i) => i.type === "csp_report_only"))
+
+    // Header lengkap -> bersih; localhost dikecualikan dari tuntutan HTTPS
+    const good = analyzeRuntimeHeaders("https://app.example.com/", {
+      "content-security-policy": "default-src 'self'",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+    })
+    assert.deepEqual(good, [])
+    assert.deepEqual(analyzeRuntimeHeaders("http://127.0.0.1:5173/", {}), [])
+
+    // Cookie tanpa Secure/HttpOnly/SameSite di HTTPS
+    const cookies = analyzeRuntimeCookies("https://app.example.com/login", ["session=abc; Path=/", "prefs=x; Secure; HttpOnly; SameSite=Lax"])
+    const cTypes = cookies.map((i) => i.type)
+    assert.ok(cTypes.includes("cookie_no_secure"))
+    assert.ok(cTypes.includes("cookie_no_httponly"))
+    assert.ok(cTypes.includes("cookie_no_samesite"))
+
+    // Parser Set-Cookie tidak mempertahankan nilai
+    const parsed = parseSetCookieAttrs("session=topsecret; Secure; HttpOnly; SameSite=Strict; Path=/")
+    assert.equal(parsed[0].name, "session")
+    assert.equal(parsed[0].attrs.secure, true)
+    assert.equal(JSON.stringify(parsed).includes("topsecret"), false)
+
+    // Mixed content + script ketiga dari daftar jaringan runtime
+    const mk = (url: string, type: string) => ({
+      url,
+      method: "GET",
+      status: 200,
+      type,
+      resourceType: type,
+      mimeType: "",
+      headers: {},
+      setCookieNames: [],
+      setCookieAttrs: [],
+      timestamp: 0,
+    })
+    const req = analyzeRuntimeRequests("https://app.example.com/", [
+      mk("http://app.example.com/img.png", "Image"),
+      mk("https://cdn.example.net/lib.js", "Script"),
+      mk("https://app.example.com/main.js", "Script"),
+    ])
+    assert.ok(req.issues.some((i) => i.type === "mixed_content"))
+    assert.ok(req.issues.some((i) => i.type === "third_party_script" && i.url === "https://cdn.example.net/lib.js"))
+    assert.equal(req.scripts, 2)
+  })
+
+  test("runtime end-to-end: browser headless menemukan permukaan yang dimuat server lokal", async () => {
+    const { auditRuntimeSecurity } = await import("../src/runtime-security.ts")
+    const { findBrowser } = await import("../src/screenshot.ts")
+    if (!findBrowser()) return
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => {
+      res.setHeader("content-type", "text/html")
+      res.setHeader("content-security-policy", "default-src 'self'")
+      res.setHeader("set-cookie", "session=secretvalue; Path=/")
+      res.end(
+        '<html><head><title>x</title></head><body><script>window.x=1</script><button onclick="window.y=2">klik</button><iframe src="about:blank"></iframe></body></html>',
+      )
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const r = await auditRuntimeSecurity({
+        url: `http://127.0.0.1:${port}/`,
+        width: 800,
+        height: 600,
+        timeoutMs: 30000,
+      })
+      assert.equal(r.ok, true, JSON.stringify(r))
+      assert.ok(r.requests > 0, JSON.stringify(r))
+      const types = r.issues.map((i) => i.type)
+      assert.ok(types.includes("inline_script"), JSON.stringify(r.issues))
+      assert.ok(types.includes("inline_event_handler"), JSON.stringify(r.issues))
+      assert.ok(types.includes("embedded_frame"), JSON.stringify(r.issues))
+      assert.ok(!types.includes("missing_csp"), JSON.stringify(r.issues))
+      // Nilai cookie tidak boleh muncul di hasil mana pun
+      assert.ok(!JSON.stringify(r).includes("secretvalue"))
+    } finally {
+      server.close()
+    }
+  })
 })
 
 

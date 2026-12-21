@@ -388,3 +388,25 @@ pada hasil tool.
 - Verifikasi: suite lambat dengan `BUILDER_TEST_SLOW=1` → tests 37,
   pass 37, fail 0; suite cepat 76/76; typecheck bersih. Total tetap
   113 test (76 + 37).
+
+## v0.25.0 — audit keamanan runtime web (CDP) (2026-12-21)
+
+- `runInBrowser` kini mendukung `collectNetwork: true` (domain
+  `Network`): request/response selama navigasi dikumpulkan, nilai
+  cookie tidak pernah disimpan (hanya nama + atribut flag).
+- `builder_audit_web_security` mode route kini juga menjalankan
+  audit runtime di browser headless: header respons aktual,
+  flag cookie (`Secure/HttpOnly/SameSite`), mixed content, script
+  origin ketiga yang benar-benar dimuat, script inline, atribut
+  handler `on*`, dan iframe tertanam. Hasil ditempel di field
+  `runtime`; tanpa browser, runtime ditandai `skipped` dan jalur
+  statis/remote tidak berubah. Audit runtime APK/TUI sengaja tidak
+  dibuat — belum ada perangkat/emulator pembukti di mesin ini.
+- Test baru (2 di suite cepat): analisis header/cookie/request
+  teruji persis (termasuk parser Set-Cookie membuang nilai), dan
+  end-to-end dengan server HTTP lokal + Chromium sungguhan
+  membuktikan inline script/handler/frame terdeteksi dan nilai
+  cookie tidak bocor ke hasil.
+- Suite: cepat tests 78 pass 78 (duration_ms 44576.197066); lambat
+  tests 37 pass 37 (BUILDER_TEST_SLOW=1, duration_ms 88992.052935);
+  typecheck bersih. Total 115 test.

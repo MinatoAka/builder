@@ -629,6 +629,22 @@ Dua mode yang bisa digabung:
   header/meta CSP yang hilang atau kosong menjadi `missing_csp`,
   markup halaman dipindai pola yang sama, dan script se-origin yang
   dimuat halaman (maks. 20) ikut dipindai baris demi baris.
+- **Runtime** (`route`, v0.25.0): halaman yang sama juga dibuka di
+  browser headless lewat CDP dengan pengumpulan jaringan
+  (`Network` domain): header respons aktual dianalisis
+  (`missing_csp`/`csp_report_only`/`missing_hsts`/`hsts_weak`/
+  `missing_nosniff`/`clickjacking_surface`), flag cookie yang
+  benar-benar disetel (`cookie_no_secure`/`cookie_no_httponly`/
+  `cookie_no_samesite` — nilai cookie tidak pernah dibaca), resource
+  yang benar-benar dimuat (`mixed_content`, `third_party_script`),
+  dan permukaan DOM runtime (`inline_script`,
+  `inline_event_handler`, `embedded_frame`). Hasilnya ditempel di
+  field `runtime` balasan; localhost dikecualikan dari tuntutan
+  header HTTPS, dan tanpa browser jalur statis/remote tetap jalan
+  (runtime ditandai `skipped`).
+  Audit keamanan **runtime APK/TUI tidak ada** — tidak ada perangkat
+  atau emulator di mesin pengembangan untuk membuktikannya, jadi
+  permukaan itu tidak diklaim.
 
 ### `builder_audit_apk_security` `{apk_path}` → `{ok, permissions:[bahaya saja], issues}`
 

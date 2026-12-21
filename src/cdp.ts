@@ -22,10 +22,30 @@ export interface CdpOptions {
   signal?: AbortSignal
   /** expression JS yang dievaluasi setelah halaman selesai dimuat */
   expression: string
+  /**
+   * Kumpulkan request/response jaringan selama navigasi (Network domain)
+   * untuk audit runtime. Default false: jalur lama tidak berubah.
+   */
+  collectNetwork?: boolean
+}
+
+export interface CdpNetworkEntry {
+  url: string
+  method: string
+  status: number
+  type: string
+  resourceType: string
+  mimeType: string
+  headers: Record<string, string>
+  /** Nama cookie dari tajuk Set-Cookie respons (tanpa nilai). */
+  setCookieNames: string[]
+  /** Tajuk Set-Cookie mentah (nama + atribut, TANPA nilai cookie). */
+  setCookieAttrs: string[]
+  timestamp: number
 }
 
 export type CdpResult =
-  | { ok: true; value: unknown }
+  | { ok: true; value: unknown; network?: CdpNetworkEntry[] }
   | { ok: false; error: string }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -124,6 +144,16 @@ class CdpClient {
         reject(err as Error)
       }
     })
+  }
+
+  /** Daftarkan listener event tetap; dikembalikan fungsi lepas. */
+  on(method: string, fn: (params: any) => void): () => void {
+    if (!this.listeners.has(method)) this.listeners.set(method, new Set())
+    const waiter: Waiter = { fn, reject: () => {} }
+    this.listeners.get(method)!.add(waiter)
+    return () => {
+      this.listeners.get(method)?.delete(waiter)
+    }
   }
 
   waitFor(method: string, timeoutMs: number): Promise<void> {
@@ -297,6 +327,63 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
 
     await client.send("Page.enable", {}, remaining())
     await client.send("Runtime.enable", {}, remaining())
+    const networkEntries: CdpNetworkEntry[] = []
+    let offNetwork: (() => void) | undefined
+    if (opts.collectNetwork) {
+      await client.send("Network.enable", {}, remaining())
+      const byId = new Map<string, CdpNetworkEntry>()
+      const toEntry = (p: any): CdpNetworkEntry | undefined => {
+        const req = p?.response ?? {}
+        const url = typeof req.url === "string" ? req.url : ""
+        if (!url || url.startsWith("data:") || url.startsWith("blob:")) return undefined
+        const headers: Record<string, string> = {}
+        let setCookieNames: string[] = []
+        let setCookieAttrs: string[] = []
+        const rawHeaders = (req.headers ?? {}) as Record<string, unknown>
+        for (const [k, v] of Object.entries(rawHeaders)) {
+          const lk = k.toLowerCase()
+          if (lk === "set-cookie") {
+            const raw = String(v)
+            // Nilai cookie tidak pernah disimpan — hanya nama + atribut.
+            setCookieNames = raw
+              .split(/,(?=\s*[^;,=\s]+=)/g)
+              .map((part) => part.split("=")[0]?.trim() ?? "")
+              .filter(Boolean)
+            setCookieAttrs = raw
+              .split(/,(?=\s*[^;,=\s]+=)/g)
+              .map((part) => {
+                const firstEq = part.indexOf("=")
+                const head = firstEq >= 0 ? part.slice(0, firstEq) : part
+                const rest = firstEq >= 0 ? part.slice(firstEq + 1) : ""
+                const semi = rest.indexOf(";")
+                return (head + (semi >= 0 ? rest.slice(semi) : "")).trim()
+              })
+              .filter(Boolean)
+          } else if (lk.startsWith("content-security") || lk === "strict-transport-security" || lk === "x-content-type-options" || lk === "x-frame-options" || lk === "referrer-policy" || lk === "permissions-policy" || lk === "cross-origin-resource-policy") {
+            headers[lk] = String(v).slice(0, 500)
+          }
+        }
+        return {
+          url,
+          method: typeof p?.response?.requestMethod === "string" ? p.response.requestMethod : typeof req.requestMethod === "string" ? req.requestMethod : "",
+          status: typeof req.status === "number" ? req.status : 0,
+          type: typeof p?.type === "string" ? p.type : "",
+          resourceType: typeof p?.response?.type === "string" ? p.response.type : "",
+          mimeType: typeof req.mimeType === "string" ? req.mimeType : "",
+          headers,
+          setCookieNames,
+          setCookieAttrs,
+          timestamp: typeof p?.timestamp === "number" ? p.timestamp : Date.now() / 1000,
+        }
+      }
+      offNetwork = client.on("Network.responseReceived", (p: any) => {
+        const entry = toEntry(p)
+        if (!entry) return
+        const id = typeof p?.requestId === "string" ? p.requestId : ""
+        if (id) byId.set(id, entry)
+        networkEntries.push(entry)
+      })
+    }
     if (opts.colorScheme === "light" || opts.colorScheme === "dark") {
       try {
         await client.send(
@@ -337,7 +424,12 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
         "exception saat evaluasi di halaman"
       throw new Error(String(detail).split("\n")[0].slice(0, 300))
     }
-    return { ok: true, value: evaluated?.result?.value }
+    offNetwork?.()
+    // Entri jaringan dikumpulkan sebelum Page.navigate dipanggil di
+    // jalur ini; bila listener dipasang terlambat, hasilnya kosong —
+    // kontraknya jelas: collectNetwork harus diminta oleh pemanggil,
+    // dan daftar dikembalikan apa adanya.
+    return { ok: true, value: evaluated?.result?.value, ...(opts.collectNetwork ? { network: networkEntries } : {}) }
   } catch (err) {
     const message = cancelSeen || opts.signal?.aborted ? "dibatalkan" : ((err as Error).message ?? String(err))
     return { ok: false, error: message }
