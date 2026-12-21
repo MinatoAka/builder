@@ -374,3 +374,17 @@ pada hasil tool.
 - Verifikasi mesin asli setelah tweak parser ringkasan Node:
   `runTestCommand` pada repo otf melaporkan passed 69, failed 0,
   total 69 — sama persis dengan jumlah test suite otf.
+
+## v0.24.1 — suite lambat dipisah (2026-12-21)
+
+- Test dipindah tanpa diubah isinya: describe TUI (37 test — tmux PTY
+  sungguhan, go run, bench, matrix) pindah ke
+  `test/builder-slow.test.ts`; `test/builder.test.ts` kini 76 test.
+- Lokal: `npm test` menjalankan 76 test dalam duration_ms 35341
+  (sebelumnya gabungan 113 test dalam 174541). Suite lambat hanya
+  jalan bila `BUILDER_TEST_SLOW=1` atau env `CI` ada (script
+  `npm run test:slow`); CI menjalankannya eksplisit lewat step
+  terpisah, jadi tidak ada cakupan yang hilang dari gerbang rilis.
+- Verifikasi: suite lambat dengan `BUILDER_TEST_SLOW=1` → tests 37,
+  pass 37, fail 0; suite cepat 76/76; typecheck bersih. Total tetap
+  113 test (76 + 37).

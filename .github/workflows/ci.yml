@@ -15,4 +15,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm run test:slow
+        env:
+          BUILDER_TEST_SLOW: "1"
       - run: npm run typecheck
