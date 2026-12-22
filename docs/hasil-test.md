@@ -238,6 +238,11 @@ Yang dicakup:
   adalah jalur jujurnya: ketiga audit `ok:false` dengan error browser,
   bukan isu karangan. Jalur sukses CDP-nya sendiri belum teruji
   end-to-end di mesin tanpa browser.
+  *(Koreksi 22 Des 2026: kalimat terakhir itu sudah basi. Mesin
+  pengembangan kini punya Chromium lokal terpasang (di-hold via dpkg),
+  dan jalur sukses CDP terbukti end-to-end lewat audit runtime web
+  v0.25.0 terhadap server HTTP lokal sungguhan serta slow-suite TUI
+  yang memakai browser headless — bukan lagi hanya jalur jujurnya.)*
 - `builder_audit_apk`: fixture APK biner dibangun test dari nol
   (string pool UTF-8 AXML + manifest `uses-sdk`/`uses-permission` +
   ZIP deflate dengan CRC32 benar). Parser terbaca menghasilkan
@@ -354,6 +359,16 @@ proyek Vite apa pun, lalu minta model menjalankan
 `<tmpdir>/builder-preview.png` harus tercipta dan gambarnya terlampir
 pada hasil tool.
 
+**Pembaruan 22 Des 2026**: bagian di atas adalah catatan historis mesin
+pengembangan *awal*. Mesin kini punya Chromium lokal terpasang, dan
+jalur browser terbukti end-to-end oleh audit runtime web v0.25.0
+(server HTTP lokal + Chromium headless sungguhan; lihat entri v0.25.0
+di bawah) serta verifikasi screenshot smoke manual 21 Des
+(`Chromium 159.0.8154.112`, PNG 800×600 tercipta). Yang masih belum
+teruji end-to-end secara jujur: build APK dengan Flutter/Gradle
+sungguhan (hanya rantai plugin lewat biner palsu) — lihat catatan di
+bagian Level 3 di atas.
+
 ## v0.24.0 — builder_test_cmd terstruktur + grup intent test (2026-12-20)
 
 - Suite penuh pada commit `47a2a4c`: tests 113, suites 21, pass 113,
@@ -421,3 +436,24 @@ pada hasil tool.
   jalur utama di repo git.
 - Suite: cepat tests 78 pass 78 (duration_ms 47651.38045);
   typecheck bersih. Tidak ada perubahan jumlah test.
+
+## v0.25.2 — audit deps yarn/bun + koreksi catatan bukti CDP (2026-12-22)
+
+- **Yarn**: `parseYarnAudit` membaca NDJSON Classic
+  (`auditAdvisory`) dan dokumen Berry (`npm audit --json`);
+  runner mencoba Berry dulu, mundur ke Classic bila tanpa output.
+- **Bun**: `parseBunAudit` membaca peta advisory `--json`
+  (severity tertinggi per paket), `parseBunOutdated` membaca tabel
+  pipe `bun outdated` termasuk sufiks `(dev)` dan alias
+  `nama@npm:asli`. Biner yang absen (mesin ini tidak punya yarn/bun)
+  dilaporkan degraded jujur lewat `error`, bukan daftar kosong —
+  teruji pada test tanpa binary.
+- **Koreksi dokumentasi bukti**: dua paragraf historis yang
+  menyatakan jalur sukses CDP/screenshot “belum teruji” di mesin
+  tanpa browser ditandai eksplisit sebagai catatan mesin awal dan
+  diperbarui dengan bukti terbaru (Chromium lokal terpasang,
+  audit runtime v0.25.0 end-to-end, screenshot smoke manual).
+  Klaim historis tidak diubah; yang masih belum teruji tetap
+  dinyatakan: build APK sungguhan.
+- Suite: cepat tests 81 pass 81 (duration_ms 47992.762794);
+  typecheck bersih. Total dengan slow-suite tetap 37 terpisah.

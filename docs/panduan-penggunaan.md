@@ -606,8 +606,16 @@ scanner yang tidak bisa membaca niat.
   jauhnya lompatan versi: mayor=high, minor=medium, patch=low).
   Perintah bisa butuh jaringan ke registry; bila audit dan outdated
   sama-sama tidak menghasilkan data, balasannya `ok:false` + alasan
-  (bukan daftar kosong palsu). Manager `yarn`/`bun` dilaporkan tidak
-  didukung untuk CVE otomatis.
+  (bukan daftar kosong palsu). Biner manager yang tidak ada di PATH
+  juga dilaporkan apa adanya lewat alasan yang sama.
+  - **Yarn** (v0.25.2): Classic memakai `yarn audit --json` (NDJSON
+    `auditAdvisory`); Berry memakai `yarn npm audit --json`
+    (dokumen `advisories`), dicoba pertama lalu mundur ke Classic
+    bila tanpa output. Outdated lewat `yarn outdated --json`.
+  - **Bun** (v0.25.2): `bun audit --json` (peta nama paket → advisory;
+    severity tertinggi per paket yang dipakai) dan `bun outdated`
+    tabel pipe (tanpa `--json` — parser menangani sufiks `(dev)` dan
+    alias `nama@npm:asli`).
 - **Go** (ada `go.mod`): `go list -m -u` untuk yang punya versi
   `Update`, ditambah `govulncheck -json` bila binernya ada di PATH
   (finding-nya ber-severity `high`). Keduanya opsional; yang jalan

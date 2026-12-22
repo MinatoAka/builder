@@ -13,7 +13,7 @@ import { htmlToMarkdown } from "../src/webfetch.ts"
 import { contrastRatio, parseRgb } from "../src/audit.ts"
 import { findAndroidTool, inspectApk, parseAndroidManifest } from "../src/apk.ts"
 import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
-import { parseGoMod, parseGoOutdated, parseNpmAudit } from "../src/deps.ts"
+import { parseBunAudit, parseBunOutdated, parseGoMod, parseGoOutdated, parseNpmAudit, parseYarnAudit } from "../src/deps.ts"
 import { findConfigPort } from "../src/preview.ts"
 import { listProjectFiles } from "../src/files.ts"
 import { aggregateBenchmarks, detectApkCommand, detectWebOutDir, findApk, parseBenchmarkOutput, runCommand, summarizeTimes } from "../src/build.ts"
@@ -1592,6 +1592,56 @@ describe("level 5: audit_deps", () => {
     } finally {
       process.env.PATH = prevPath
     }
+  })
+
+  test("parseYarnAudit: NDJSON Classic dan dokumen Berry terbaca", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "node_modules/lodash"), { recursive: true })
+    fs.writeFileSync(path.join(root, "node_modules/lodash/package.json"), JSON.stringify({ version: "4.17.20" }))
+    const classic = [
+      JSON.stringify({ type: "auditAdvisory", data: { advisory: { module_name: "lodash", severity: "high", vulnerable_versions: "<4.17.21" } } }),
+      JSON.stringify({ type: "auditSummary", data: { vulnerabilities: { high: 1 } } }),
+    ].join("\n")
+    assert.deepEqual(parseYarnAudit(classic, root), [{ package: "lodash", version: "4.17.20", severity: "high" }])
+    const berry = JSON.stringify({ advisories: { "1": { module_name: "lodash", severity: "moderate", vulnerable_versions: "<4.17.21" } } })
+    assert.deepEqual(parseYarnAudit(berry, root), [{ package: "lodash", version: "4.17.20", severity: "medium" }])
+  })
+
+  test("parseBunAudit + parseBunOutdated: peta advisory dan tabel pipe terbaca", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "node_modules/lodash"), { recursive: true })
+    fs.writeFileSync(path.join(root, "node_modules/lodash/package.json"), JSON.stringify({ version: "4.17.20" }))
+    const audit = JSON.stringify({ lodash: [{ severity: "moderate", vulnerable_versions: ">=4.0.0 <4.17.21" }, { severity: "high", vulnerable_versions: "<4.17.21" }] })
+    assert.deepEqual(parseBunAudit(audit, root), [{ package: "lodash", version: "4.17.20", severity: "high" }])
+    const table = [
+      "| Package | Current | Update | Latest |",
+      "| --- | --- | --- | --- |",
+      "| lodash | 4.17.20 | 4.17.21 | 4.17.21 |",
+      "| typescript (dev) | 5.7.2 | 5.7.3 | 5.9.3 |",
+      "| lodash3@npm:lodash | 3.10.1 | 3.10.1 | 4.17.21 |",
+    ].join("\n")
+    const out = parseBunOutdated(table)
+    assert.ok(out.some((i) => i.package === "lodash" && i.version === "4.17.20"), JSON.stringify(out))
+    assert.ok(out.some((i) => i.package === "typescript" && i.severity === "medium"), JSON.stringify(out))
+    assert.ok(out.some((i) => i.package === "lodash"), JSON.stringify(out))
+  })
+
+  test("audit_deps yarn/bun tanpa binary: degraded jujur, bukan sukses palsu", async () => {
+    const rootYarn = tempRoot()
+    fs.writeFileSync(path.join(rootYarn, "package.json"), JSON.stringify({ name: "y", dependencies: { lodash: "^4.17.20" } }))
+    fs.writeFileSync(path.join(rootYarn, "yarn.lock"), "")
+    const { call } = await loadPlugin(rootYarn)
+    const outY = await call("builder_audit_deps", {})
+    assert.equal(outY.parsed.ok, false, JSON.stringify(outY.parsed))
+    assert.match(outY.parsed.error, /yarn tidak ditemukan|tidak menghasilkan data/)
+
+    const rootBun = tempRoot()
+    fs.writeFileSync(path.join(rootBun, "package.json"), JSON.stringify({ name: "b", dependencies: { lodash: "^4.17.20" } }))
+    fs.writeFileSync(path.join(rootBun, "bun.lock"), "")
+    const { call: callB } = await loadPlugin(rootBun)
+    const outB = await callB("builder_audit_deps", {})
+    assert.equal(outB.parsed.ok, false, JSON.stringify(outB.parsed))
+    assert.match(outB.parsed.error, /bun tidak ditemukan|tidak menghasilkan data/)
   })
 
   test("audit_deps tanpa package.json/go.mod: gagal jujur", async () => {

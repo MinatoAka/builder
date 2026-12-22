@@ -263,7 +263,9 @@ atau token panjang huruf+angka). Balasan hanya `{file,line,type}`.
 `scanWebSecurityStatic` memakai daftar pola eval/XSS/http yang sama
 dengan varian remote-nya; `auditWebRemote` mengambil halaman preview,
 memeriksa CSP dari header/meta, dan memindai script se-origin yang
-dimuatnya. `deps.ts` menjalankan `npm/pnpm audit+outdated` dan
+dimuatnya. `deps.ts` menjalankan `npm/pnpm audit+outdated`, audit
+Yarn (Berry `npm audit` lalu mundur ke Classic NDJSON) dan Bun
+(`audit --json` peta advisory + `outdated` tabel pipe), serta
 `go list -m -u` (+ `govulncheck` bila ada) lewat `runCommand` ber-
 `maxOutputChars` besar, lalu mem-parse JSON-nya menjadi satu daftar
 `{package,version,severity}` yang digabung per paket (CVE menang atas

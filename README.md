@@ -55,7 +55,7 @@ sisanya nol biaya di sesi biasa.
 | `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
 | `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`). |
 | `builder_audit_slop` | Cek penanda visual AI-slop: gradien ungu-biru generik, glassmorphism berlebihan, emoji ikon, copy placeholder/pemasaran generik. |
-| `builder_audit_deps` | Cek dependensi web (npm/pnpm) dan Go yang usang/kena CVE. |
+| `builder_audit_deps` | Cek dependensi web (npm/pnpm/yarn/bun) dan Go yang usang/kena CVE. |
 | `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis, remote, dan runtime (browser headless: header aktual, flag cookie, mixed content, resource yang dimuat). |
 | `builder_audit_apk_security` | Cek keamanan APK: permission berbahaya, komponen exported, cleartext traffic, debuggable. |
 | `builder_bench` | Benchmark Go berulang (≥5 sampel): median/min/mean ns/op + CV/`noisy` (outlier dibuang dari mean/CV), median B/op + allocs/op. |
@@ -103,7 +103,7 @@ builder/
 │   ├── webfetch.ts            Fetch teroptimasi: retry/rate-limit/cookie/cap + ekstraksi konten utama
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       78 test cepat + builder-slow.test.ts 37 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 115: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP)
+├── test/builder.test.ts       81 test cepat + builder-slow.test.ts 37 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 118: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
