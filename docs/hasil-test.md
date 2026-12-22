@@ -410,3 +410,14 @@ pada hasil tool.
 - Suite: cepat tests 78 pass 78 (duration_ms 44576.197066); lambat
   tests 37 pass 37 (BUILDER_TEST_SLOW=1, duration_ms 88992.052935);
   typecheck bersih. Total 115 test.
+
+## v0.25.1 — daftar skip kanonis (2026-12-22)
+
+- `EXCLUDED_DIRS` di `files.ts` diselaraskan ke himpunan kanonis
+  ekosistem yang sama dengan reviewer (`node_modules`, `.git`,
+  `dist`, `build`, `coverage`, `.next`, `.nuxt`, `.cache`,
+  `vendor`): tambah `.cache` + `vendor` yang sebelumnya hilang di
+  builder. Pengecualian `.github` tetap berlaku, walker git tetap
+  jalur utama di repo git.
+- Suite: cepat tests 78 pass 78 (duration_ms 47651.38045);
+  typecheck bersih. Tidak ada perubahan jumlah test.

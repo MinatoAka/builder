@@ -9,7 +9,10 @@ import { resolveProjectDir, toPosixPath } from "./paths.ts"
 // git, fallback walk dengan daftar direktori berat yang dilewati supaya
 // balasannya kecil dan relevan untuk AI.
 
-export const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".nuxt", "coverage"])
+// Daftar skip kanonis bersama ekosistem (samakan dengan reviewer
+// SKIP_DIRS): direktori berat yang bukan struktur proyek. ".github"
+// tetap ditampilkan walau berawalan titik (cek pemakai di bawah).
+export const EXCLUDED_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", ".next", ".nuxt", ".cache", "vendor"])
 const MAX_DEPTH = 6
 const MAX_ENTRIES = 500
 
