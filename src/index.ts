@@ -35,6 +35,7 @@ import { fetchWithTimeout } from "./http.ts"
 import { clampScreenshotSize, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser } from "./cdp.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
+import { clampWsDurationMs, clampWsMaxFrames, probeWebSocket } from "./ws-probe.ts"
 import { listProjectFiles } from "./files.ts"
 import { detectTestCommand, runTestCommand, type TestKind } from "./test-run.ts"
 import {
@@ -109,6 +110,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_audit_slop",
     "builder_audit_deps",
     "builder_audit_web_security",
+    "builder_ws_probe",
     "builder_audit_apk",
     "builder_audit_apk_security",
   ],
@@ -135,7 +137,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
 const BUILD_INTENT =
   /\b(build\s+(web|apk|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk|aplikasi|proyek)|compile\s+(web|apk|proyek)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
 const AUDIT_INTENT =
-  /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b/i
+  /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b|\b(websocket|web\s*socket|ws\s*probe|probe\s*ws|endpoint\s*ws)\b|\b(ws|wss):\/\/|\b(cek|probe|tes|test|connect|hubungkan)\s+(ws|wss)\b/i
 const CLEAN_INTENT =
   /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache))\b/i
 const TUI_INTENT =
@@ -147,8 +149,8 @@ const TEST_INTENT =
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text
-    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui|bench|backtest|test|typecheck)\b[^,.;]*/gi, "")
-    .replace(/\bnot\s+(build|compile|audit|clean|tui|bench|backtest|test|typecheck)\b[^,.;]*/gi, "")
+    .replace(/\bjangan\s+(build|bangun|compile|audit|clean|bersihkan|tui|bench|backtest|test|typecheck|websocket|ws)\b[^,.;]*/gi, "")
+    .replace(/\bnot\s+(build|compile|audit|clean|tui|bench|backtest|test|typecheck|websocket|ws)\b[^,.;]*/gi, "")
   const groups: BuilderGroup[] = []
   if (BUILD_INTENT.test(unnegated)) groups.push("build")
   if (AUDIT_INTENT.test(unnegated)) groups.push("audit")
@@ -2667,6 +2669,27 @@ function buildTools(state: State) {
     }
   }
 
+  const wsProbeTool = async (input: any, ctx: any) => {
+    const urlRaw = typeof input?.url === "string" ? input.url.trim() : ""
+    if (!urlRaw) return jsonResult({ ok: false, error: "url wajib diisi (ws:// atau wss://)" })
+    let sendMessage: string | Record<string, unknown> | undefined
+    if (input?.sendMessage !== undefined) {
+      const sm = input.sendMessage
+      if (typeof sm === "string") sendMessage = sm
+      else if (sm && typeof sm === "object" && !Array.isArray(sm)) sendMessage = sm as Record<string, unknown>
+      else return jsonResult({ ok: false, error: "sendMessage harus string atau objek JSON" })
+    }
+    const r = await probeWebSocket({
+      url: urlRaw,
+      durationMs: clampWsDurationMs(input?.durationMs),
+      maxFrames: clampWsMaxFrames(input?.maxFrames),
+      includePayload: input?.includePayload === true,
+      sendMessage,
+      signal: ctx?.signal,
+    })
+    return jsonResult({ ...r })
+  }
+
   return {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
@@ -2675,7 +2698,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
   }
 }
 
@@ -3939,6 +3962,41 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.webfetch,
+      })
+      editor.add({
+        name: "ws_probe",
+        description:
+          "Bounded WebSocket probe for ws:// or wss:// endpoints (separate from builder_webfetch, which is HTTP GET only): opens one connection, optionally sends one explicit initial message, listens for a bounded duration/frame count, then closes. No reconnect. Frame payloads are returned only with includePayload:true (capped). URL credentials rejected.",
+        input: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "ws:// or wss:// endpoint URL" },
+            durationMs: { type: "integer", minimum: 500, maximum: 30000, description: "Listen duration (default 5000)" },
+            maxFrames: { type: "integer", minimum: 1, maximum: 20, description: "Max frames to keep (default 10)" },
+            sendMessage: { description: "Optional one initial message: string, or object serialized as JSON (max 16384 chars)" },
+            includePayload: { type: "boolean", description: "Include text frame payloads, capped (default false: kind+bytes only)" },
+          },
+          required: ["url"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            url: { type: "string" },
+            connected: { type: "boolean" },
+            protocol: { type: "string" },
+            sent: { type: "boolean" },
+            duration_ms: { type: "number" },
+            frames: { type: "array", items: { type: "object", additionalProperties: true } },
+            frames_truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.wsProbe,
       })
       editor.add({
         name: "worktree",

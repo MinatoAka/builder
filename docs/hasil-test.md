@@ -457,3 +457,31 @@ bagian Level 3 di atas.
   dinyatakan: build APK sungguhan.
 - Suite: cepat tests 81 pass 81 (duration_ms 47992.762794);
   typecheck bersih. Total dengan slow-suite tetap 37 terpisah.
+
+## v0.25.3 — builder_ws_probe bounded di grup audit (2026-12-22)
+
+- Tool baru `builder_ws_probe` (tool ke-37), masuk grup `audit`
+  pada `BUILDER_GROUP_TOOLS`: tersembunyi di sesi coding biasa,
+  muncul saat niat audit/WebSocket terdeteksi (`websocket`,
+  `web socket`, `ws probe`, `probe ws`, `endpoint ws`, URL
+  `ws://`/`wss://`, atau kata kerja cek/probe/test/connect yang
+  diikuti token `ws`/`wss`), sticky per sesi, atau lewat
+  `/builder-on`/`forceOn`. Frasa negasi “jangan websocket/ws …”
+  tidak menyalakannya — teruji.
+- Probe-nya (`src/ws-probe.ts`, tanpa dependency): satu koneksi,
+  satu pesan awal eksplisit, durasi maks. 30 detik, maks. 20 frame,
+  tanpa reconnect. Payload teks hanya bila `includePayload: true`
+  (cap 4.096 char/frame, 16.384 char total).
+- Test: intent sempit + gating auto-hide; server WebSocket lokal
+  RFC6455 minimal tanpa dependency pada port bebas — pesan awal
+  terkirim, dua frame diterima dan dibatasi, payload hanya muncul
+  bila diminta; skema HTTP dan URL berkredensial ditolak.
+- Smoke nyata (pengungkapan jujur, bukan bagian suite): endpoint
+  publik Indodax `wss://ws3.indodax.com/ws/` dengan auth static
+  token publik dari dokumentasi resmi membalas frame `result`
+  (client/version 2.8.7), lalu ping method `7` membalas `{"id":3}`
+  dan subscribe `market:trade-activity-btcidr` method `1`
+  membalas `recoverable:true` + offset. Token pribadi tidak dipakai
+  dan tidak ada kredensial baru yang disimpan.
+- Suite: cepat tests 82 pass 82; typecheck bersih. Total dengan
+  slow-suite 119 (82 cepat + 37 lambat).

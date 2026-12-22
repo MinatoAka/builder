@@ -654,6 +654,28 @@ Dua mode yang bisa digabung:
   atau emulator di mesin pengembangan untuk membuktikannya, jadi
   permukaan itu tidak diklaim.
 
+### `builder_ws_probe` `{url, durationMs?, maxFrames?, sendMessage?, includePayload?}` → `{ok, url, connected, protocol, sent, duration_ms, frames, frames_truncated}`
+
+Probe WebSocket **terbatas** untuk endpoint `ws://` atau `wss://`
+(grup `audit`, auto-hide — muncul saat niat audit/WebSocket
+terdeteksi atau `/builder-on`). Sengaja terpisah dari
+`builder_webfetch` yang kontraknya HTTP GET sekali jalan:
+probe ini membuka **satu** koneksi, mengirim paling banyak satu
+pesan awal yang eksplisit (`sendMessage`: string, atau objek yang
+di-JSON-kan, maks. 16.384 char), mendengarkan selama
+`durationMs` (500–30.000, default 5.000) atau sampai `maxFrames`
+frame diterima (1–20, default 10), lalu menutup koneksinya.
+Tidak ada reconnect dan tidak ada antrean pesan tanpa batas.
+
+Frame yang dikembalikan secara default hanya ringkasan
+(`kind` + `bytes`); teks payload hanya ikut bila
+`includePayload: true`, dipotong per frame 4.096 char dan total
+16.384 char (`frames_truncated` menandainya). URL berkredensial
+ditolak; protokol selain `ws:`/`wss:` ditolak dengan pesan yang
+mengarahkan ke `builder_webfetch` untuk HTTP. Contoh nyata yang
+terverifikasi: auth publik + ping ke `wss://ws3.indodax.com/ws/`
+berhasil menerima frame `result` dan pong `{"id":3}`.
+
 ### `builder_audit_apk_security` `{apk_path}` → `{ok, permissions:[bahaya saja], issues}`
 
 Memakai parser manifest yang sama dengan `builder_audit_apk` (tanpa

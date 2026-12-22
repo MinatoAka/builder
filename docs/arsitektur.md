@@ -7,7 +7,7 @@ mengutak-atik kodenya, bukan syarat pemakaian.
 
 ```
 src/
-  index.ts       Registrasi plugin V2, 36 tool, hook shell, wiring state
+  index.ts       Registrasi plugin V2, 37 tool, hook shell, wiring state
   errors.ts      Parser log → {file,line,message} + ErrorStore per sesi
   paths.ts       Path-guard: tujuan write harus di dalam root proyek
   syntax.ts      Cek syntax berlapis (Bun → TypeScript → vm.Script)
@@ -26,6 +26,7 @@ src/
   deps.ts        Audit dependensi web (npm/pnpm) & Go
   process.ts     Kill process-group bersama (preview/build/CDP)
   http.ts        Fetch dengan timeout & sinyal bersama
+  ws-probe.ts    Probe WebSocket bounded untuk endpoint ws/wss (grup audit)
   tui.ts         Sesi tmux untuk capture/keys/audit layar TUI
   viteconfig.ts  Daftar nama file config Vite
 test/

@@ -123,6 +123,7 @@ describe("auto-hide per grup (context hook)", () => {
       builder_build_apk: {},
       builder_audit_secrets: {},
       builder_audit_layout: {},
+      builder_ws_probe: {},
       builder_clean: {},
       builder_tui_capture: {},
       builder_bench: {},
@@ -140,6 +141,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(ev.tools.builder_preview)
     assert.equal(ev.tools.builder_build_web, undefined)
     assert.equal(ev.tools.builder_audit_secrets, undefined)
+    assert.equal(ev.tools.builder_ws_probe, undefined)
     assert.equal(ev.tools.builder_clean, undefined)
     // TUI kini grup sendiri (skema gabungannya terberat): tersembunyi
     // sampai niat terminal/TUI terdeteksi di sesi ini.
@@ -163,6 +165,11 @@ describe("auto-hide per grup (context hook)", () => {
     await hooks.context(auditEv)
     assert.ok(auditEv.tools.builder_audit_secrets)
     assert.ok(auditEv.tools.builder_audit_layout)
+    assert.ok(auditEv.tools.builder_ws_probe)
+
+    const wsEv: any = mkEvent("s-ws", "probe endpoint websocket ini")
+    await hooks.context(wsEv)
+    assert.ok(wsEv.tools.builder_ws_probe)
 
     const cleanEv = mkEvent("s1", "bersihkan cache dist dulu")
     await hooks.context(cleanEv)
@@ -221,6 +228,9 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("jalankan test sekarang"), ["test"])
     assert.deepEqual(detectBuilderGroups("tolong typecheck proyek ini"), ["test"])
     assert.deepEqual(detectBuilderGroups("jangan test dulu, coding saja"), [])
+    assert.deepEqual(detectBuilderGroups("probe endpoint websocket ini"), ["audit"])
+    assert.deepEqual(detectBuilderGroups("cek ws wss://example.invalid/socket"), ["audit"])
+    assert.deepEqual(detectBuilderGroups("jangan websocket dulu, coding saja"), [])
   })
 
   test("/builder-on menyalakan semua grup per sesi; /builder-off mematikannya lagi", async () => {
@@ -328,7 +338,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh enam tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh tujuh tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -369,6 +379,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_webfetch",
         "builder_worktree",
         "builder_write_file",
+        "builder_ws_probe",
       ],
     )
   })
@@ -1797,6 +1808,106 @@ describe("level 5: audit_web_security", () => {
   })
 })
 
+
+describe("level 5: ws_probe (bounded, grup audit)", () => {
+  test("probe lokal: kirim satu pesan awal, terima frame terbatas, payload hanya bila diminta", async () => {
+    const { default: http } = await import("node:http")
+    const { createHash } = await import("node:crypto")
+    const port = await freePort()
+    let received = ""
+    const sockets = new Set<any>()
+    const server = http.createServer((_req, res) => res.end("ws-test"))
+    server.on("upgrade", (req: any, socket: any) => {
+      sockets.add(socket)
+      const key = String(req.headers["sec-websocket-key"] ?? "")
+      const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64")
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+      let buf: Buffer = Buffer.alloc(0)
+      const sendText = (text: string) => {
+        const payload = Buffer.from(text)
+        const len = payload.length
+        let header: Buffer
+        if (len < 126) header = Buffer.from([0x81, len])
+        else if (len < 65536) {
+          header = Buffer.alloc(4)
+          header[0] = 0x81
+          header[1] = 126
+          header.writeUInt16BE(len, 2)
+        } else {
+          header = Buffer.alloc(10)
+          header[0] = 0x81
+          header[1] = 127
+          header.writeBigUInt64BE(BigInt(len), 2)
+        }
+        socket.write(Buffer.concat([header, payload]))
+      }
+      socket.on("data", (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk])
+        while (buf.length >= 2) {
+          const masked = (buf[1] & 0x80) !== 0
+          let len = buf[1] & 0x7f
+          let off = 2
+          if (len === 126) {
+            if (buf.length < 4) return
+            len = buf.readUInt16BE(2)
+            off = 4
+          } else if (len === 127) {
+            if (buf.length < 10) return
+            len = Number(buf.readBigUInt64BE(2))
+            off = 10
+          }
+          const maskLen = masked ? 4 : 0
+          if (buf.length < off + maskLen + len) return
+          const mask = masked ? buf.subarray(off, off + 4) : null
+          const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len))
+          if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]
+          buf = buf.subarray(off + maskLen + len)
+          received += payload.toString("utf8")
+          sendText("balasan-satu")
+          sendText("balasan-dua")
+        }
+      })
+      socket.on("close", () => sockets.delete(socket))
+      socket.on("error", () => sockets.delete(socket))
+    })
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const root = tempRoot()
+      const { call } = await loadPlugin(root, { autoHide: false })
+      const plain = await call("builder_ws_probe", {
+        url: `ws://127.0.0.1:${port}/socket`,
+        durationMs: 3000,
+        maxFrames: 2,
+        sendMessage: { method: 7, id: 3 },
+      })
+      assert.equal(plain.parsed.ok, true, JSON.stringify(plain.parsed))
+      assert.equal(plain.parsed.sent, true)
+      assert.equal(plain.parsed.frames.length, 2)
+      assert.match(received, /"method":7/)
+      assert.equal(plain.parsed.frames[0].text, undefined)
+
+      const withPayload = await call("builder_ws_probe", {
+        url: `ws://127.0.0.1:${port}/socket`,
+        durationMs: 3000,
+        maxFrames: 2,
+        sendMessage: "ping",
+        includePayload: true,
+      })
+      assert.equal(withPayload.parsed.ok, true, JSON.stringify(withPayload.parsed))
+      assert.match(withPayload.parsed.frames[0].text, /balasan-satu/)
+
+      const badScheme = await call("builder_ws_probe", { url: "https://example.invalid/socket", durationMs: 500 })
+      assert.equal(badScheme.parsed.ok, false)
+      assert.match(badScheme.parsed.error, /hanya URL ws/)
+      const credentialed = await call("builder_ws_probe", { url: `ws://user:pass@127.0.0.1:${port}/socket`, durationMs: 500 })
+      assert.equal(credentialed.parsed.ok, false)
+      assert.match(credentialed.parsed.error, /berkredensial/)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+  })
+})
 
 describe("hook shell → builder_get_errors", () => {
   test("error dari output shell tercatat", async () => {
