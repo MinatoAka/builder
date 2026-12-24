@@ -338,11 +338,12 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh delapan tool terdaftar dengan nama builder_*", async () => {
+  test("empat puluh tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "builder_apk_studio",
         "builder_audit_accessibility",
         "builder_audit_apk",
         "builder_audit_apk_security",
@@ -377,6 +378,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_screenshot",
         "builder_tui_studio",
         "builder_tui_theme_audit",
+        "builder_web_studio",
         "builder_webfetch",
         "builder_worktree",
         "builder_write_file",
@@ -1987,5 +1989,21 @@ describe("detectTuiPreset (TUI Studio)", () => {
   test("builder_tui_studio terdaftar di grup tui", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.ok(defs.has("builder_tui_studio"), [...defs.keys()].filter((k) => k.includes("studio")).join(","))
+  })
+
+  test("web/apk studio: terdaftar, grup build terpicu frasa studio, gagal jujur di root kosong", async () => {
+    assert.ok(detectBuilderGroups("tolong studio web untuk proyek ini").includes("build"))
+    assert.ok(detectBuilderGroups("jalankan apk studio sekarang").includes("build"))
+    const { defs, call } = await loadPlugin(tempRoot())
+    assert.ok(defs.has("builder_web_studio"))
+    assert.ok(defs.has("builder_apk_studio"))
+
+    const web = await call("builder_web_studio", {})
+    assert.equal(web.parsed.ok, false, JSON.stringify(web.parsed))
+    assert.ok((web.parsed.errors?.length ?? 0) > 0 || typeof web.parsed.error === "string", JSON.stringify(web.parsed))
+
+    const apk = await call("builder_apk_studio", { build: false })
+    assert.equal(apk.parsed.ok, false, JSON.stringify(apk.parsed))
+    assert.match(String(apk.parsed.error ?? ""), /tidak ada APK|tidak ditemukan/)
   })
 })

@@ -919,6 +919,33 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("builder_web_studio: url eksplisit + audit statis terpilih dalam satu laporan", async () => {
+    const { default: http } = await import("node:http")
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "index.html"), "<!doctype html><html lang=\"id\"><head><title>Studio</title></head><body><h1>Halo studio</h1></body></html>\n")
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end("<!doctype html><html lang=\"id\"><head><title>Studio</title></head><body><h1>Halo studio</h1></body></html>")
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const port = (server.address() as any).port as number
+      const { parsed } = await call("builder_web_studio", {
+        url: `http://127.0.0.1:${port}/`,
+        screenshot: false,
+        audits: ["secrets", "slop"],
+      })
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.equal(parsed.url, `http://127.0.0.1:${port}/`)
+      assert.equal(parsed.audits.secrets.ok, true)
+      assert.equal(parsed.audits.slop.ok, true)
+    } finally {
+      cleanup()
+      server.close()
+    }
+  })
+
   test("tui_matrix: app yang mati di start pertama di-retry, bukan gagal selamanya", async () => {
     const root = tempRoot()
     const script = path.join(root, "flaky.js")

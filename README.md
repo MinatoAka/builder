@@ -15,7 +15,7 @@
 > capture/audit/matrix tools. Heavy tool groups stay hidden until their
 > intent is detected. Full documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) berisi 38 tool untuk pekerjaan builder
+Plugin server OpenCode (V2) berisi 40 tool untuk pekerjaan builder
 UI/TUI: tulis file tervalidasi, preview dan screenshot, audit layout/
 keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
 webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
@@ -47,6 +47,8 @@ sisanya nol biaya di sesi biasa.
 | `builder_list_files` | Lihat struktur proyek sadar-gitignore (path relatif) dengan filter opsional `ext`/`pattern` (smart-case)/`type` — AI tidak nebak nama file. |
 | `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
+| `builder_web_studio` | Web Studio (pilot): satu alur preview (atau URL eksplisit) → screenshot → audit terpilih (layout/contrast/accessibility/performance/web_security/secrets/slop, deps bila diminta) → build opsional, satu laporan. |
+| `builder_apk_studio` | APK Studio (pilot): build APK (default) atau pakai yang terbaru → audit statis APK + keamanan → deteksi runtime jujur via adb (deteksi saja, screenshot runtime tidak dikarang). |
 | `builder_clean` | Bersihkan output dir web terdeteksi (`dist/` dst.), `node_modules/.vite`, dan cache preview/build lain. Source tidak disentuh. |
 | `builder_audit_layout` | Cek overflow horizontal, teks terpotong, dan elemen bertumpuk pada route (DOM via Chrome CDP). |
 | `builder_audit_contrast` | Cek kontras teks vs ambang WCAG (4.5:1 / 3:1 teks besar) → `{ok, score, issues}`. |
@@ -83,7 +85,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 38 tool, hook shell + auto-hide per grup
+│   ├── index.ts               Registrasi plugin, 40 tool, hook shell + auto-hide per grup
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -106,7 +108,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       87 test cepat + builder-slow.test.ts 38 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 125: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
+├── test/builder.test.ts       88 test cepat + builder-slow.test.ts 39 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 127: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

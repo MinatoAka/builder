@@ -507,3 +507,29 @@ bagian Level 3 di atas.
   dijalankan ulang di mesin ini — CI yang menjalankannya.
 - Suite cepat: tests 87, pass 87, fail 0 (duration_ms
   42295.052119); typecheck bersih. Total 125 (87 cepat + 38 slow).
+
+### v0.27.0 — Web Studio + APK Studio pilot (2026-12-24)
+
+Pola yang sama dengan TUI Studio v0.26.0, di atas tool internal yang
+sudah ada — tanpa mesin baru:
+
+- **`builder_web_studio`** (grup build): preview dipastikan (atau URL
+  eksplisit untuk screenshot) → screenshot → audit terpilih
+  (default layout/contrast/accessibility/performance/web_security/
+  secrets/slop; `deps` hanya bila diminta karena jaringan) → build
+  web opsional. Error per audit dicatat dan membuat `ok: false`
+  secara jujur; temuan audit adalah isi laporan, bukan kegagalan studio.
+- **`builder_apk_studio`** (grup build): build APK (default) atau
+  pakai APK terbaru yang ditemukan → audit statis `audit_apk` +
+  `audit_apk_security` → deteksi runtime via `adb devices`
+  (hanya deteksi — screenshot runtime tidak dikarang bila device
+  tidak ada, sesuai batas pilot sebelumnya).
+- Frasa “studio web/apk” dan “web/apk studio” memicu grup build
+  (`BUILD_INTENT`); total tool 40.
+- Test: wiring 40 nama eksak diperbarui; test cepat baru (registrasi,
+  intent grup, gagal-jujur web tanpa target & apk tanpa APK) dan
+  satu integrasi slow web studio terhadap server HTTP lokal +
+  audit statis. Suite cepat: tests 88, pass 88, fail 0
+  (duration_ms 65386.749194); typecheck bersih. Slow studio
+  ter-target lulus lokal; suite slow penuh tidak dijalankan ulang
+  di mesin ini — CI yang menjalankannya. Total 127 (88 + 39).

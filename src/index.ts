@@ -32,7 +32,7 @@ import { auditDependencies } from "./deps.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
-import { clampScreenshotSize, takeScreenshot } from "./screenshot.ts"
+import { clampScreenshotSize, findExecutable, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser } from "./cdp.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { clampWsDurationMs, clampWsMaxFrames, probeWebSocket } from "./ws-probe.ts"
@@ -101,7 +101,7 @@ export const BUILDER_CORE_TOOLS = new Set([
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
-  build: ["builder_build_web", "builder_build_apk"],
+  build: ["builder_build_web", "builder_build_apk", "builder_web_studio", "builder_apk_studio"],
   audit: [
     "builder_audit_layout",
     "builder_audit_contrast",
@@ -137,7 +137,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
 // kata di belakangnya tidak ikut terpicu. Mode semua-grup untuk
 // proyek besar tersedia manual lewat /builder-on.
 const BUILD_INTENT =
-  /\b(build\s+(web|apk|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk|aplikasi|proyek)|compile\s+(web|apk|proyek)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
+  /\b(build\s+(web|apk|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk|aplikasi|proyek)|compile\s+(web|apk|proyek)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(studio\s+(web|apk)|web\s+studio|apk\s+studio)|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
 const AUDIT_INTENT =
   /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b|\b(websocket|web\s*socket|ws\s*probe|probe\s*ws|endpoint\s*ws)\b|\b(ws|wss):\/\/|\b(cek|probe|tes|test|connect|hubungkan)\s+(ws|wss)\b/i
 const CLEAN_INTENT =
@@ -2062,6 +2062,177 @@ function buildTools(state: State) {
     }
   }
 
+  // Web Studio: orkestrasi preview → screenshot → audit → build opsional
+  // di atas tool internal yang sudah ada. Audit yang error (mis. browser
+  // tidak ada) dicatat per audit dan membuat ok:false secara jujur;
+  // TEMUAN audit (issues) tidak membalik ok — itu isi laporannya.
+  const webStudio = async (input: any, ctx: any) => {
+    const parseRes = (res: any): any => {
+      try {
+        return typeof res?.content === "string" ? JSON.parse(res.content) : res?.output
+      } catch {
+        return { ok: false, error: "hasil tool internal tidak bisa diparse" }
+      }
+    }
+    const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const absUrl = /^https?:\/\//i.test(str(input?.url)) ? str(input.url) : undefined
+    let previewInfo: any
+    if (!absUrl || input?.preview === true) {
+      previewInfo = parseRes(await preview({ port: input?.port }, ctx))
+    }
+    const base = typeof previewInfo?.url === "string" ? previewInfo.url : undefined
+    const routeRaw = str(input?.route)
+    let url: string | undefined
+    if (absUrl) url = routeRaw ? (resolveTargetUrl(state, { route: routeRaw }, absUrl) ?? absUrl) : absUrl
+    else if (base) url = resolveTargetUrl(state, { route: routeRaw || undefined }, base) ?? base
+    if (!url) {
+      return jsonResult({
+        ok: false,
+        url: "",
+        audits: {},
+        errors: [String(previewInfo?.error ?? "preview tidak jalan dan tidak ada url eksplisit — panggil builder_preview atau beri url")],
+        error: "target web tidak tersedia",
+      })
+    }
+    const effectiveRoute = routeRaw || state.route || "/"
+    const sr = parseRes(await setRoute({ route: effectiveRoute }))
+    const errors: string[] = []
+    if (!sr?.ok) errors.push(`set_route: ${String(sr?.error ?? "route tidak valid")}`)
+
+    let shotPath: string | undefined
+    let shotError: string | undefined
+    if (input?.screenshot !== false) {
+      const sh = parseRes(await screenshot({ url, width: input?.width, height: input?.height }, ctx))
+      if (sh?.ok) shotPath = String(sh.file ?? "")
+      else shotError = String(sh?.error ?? "screenshot gagal")
+    }
+
+    const AUDIT_KEYS = ["layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop", "deps"] as const
+    const requested: string[] = []
+    if (Array.isArray(input?.audits) && input.audits.length) {
+      for (const a of input.audits) {
+        const k = str(a).toLowerCase()
+        if ((AUDIT_KEYS as readonly string[]).includes(k)) requested.push(k)
+        else errors.push(`audit tidak dikenal: ${String(a)}`)
+      }
+    } else {
+      requested.push("layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop")
+    }
+    const auditFns: Record<string, (i: any, c: any) => Promise<any>> = {
+      layout: domAudit("layout"),
+      contrast: domAudit("contrast"),
+      accessibility: domAudit("accessibility"),
+      performance: auditPerformance,
+      web_security: auditWebSecurity,
+      secrets: auditSecrets,
+      slop: auditSlop,
+      deps: auditDeps,
+    }
+    const audits: Record<string, unknown> = {}
+    for (const key of requested) {
+      const r = parseRes(await auditFns[key]({ route: effectiveRoute, dir: str(input?.dir) || undefined }, ctx))
+      audits[key] = r
+      if (!r?.ok) errors.push(`${key}: ${String(r?.error ?? "audit gagal")}`)
+    }
+
+    let build: any
+    if (input?.build === true) {
+      build = parseRes(await buildWeb({}, ctx))
+      if (!build?.ok) errors.push(`build: ${String(build?.error ?? "build gagal")}`)
+    }
+
+    return jsonResult({
+      ok: errors.length === 0,
+      url,
+      route: effectiveRoute,
+      preview: previewInfo ? { ok: previewInfo.ok, url: previewInfo.url, running: previewInfo.running } : { skipped: true },
+      ...(shotPath ? { screenshot: shotPath } : {}),
+      ...(shotError ? { screenshot_error: shotError } : {}),
+      audits,
+      ...(build ? { build } : {}),
+      errors,
+    })
+  }
+
+  // APK Studio: build (default) → audit statis → deteksi runtime jujur.
+  // Screenshot runtime hanya dilaporkan bila device benar-benar ada;
+  // pilot ini berhenti di DETEKSI (tidak mengarang capture).
+  const apkStudio = async (input: any, ctx: any) => {
+    const parseRes = (res: any): any => {
+      try {
+        return typeof res?.content === "string" ? JSON.parse(res.content) : res?.output
+      } catch {
+        return { ok: false, error: "hasil tool internal tidak bisa diparse" }
+      }
+    }
+    const typeRaw = input?.type === undefined ? "debug" : typeof input.type === "string" ? input.type.trim().toLowerCase() : ""
+    if (typeRaw !== "debug" && typeRaw !== "release") {
+      return jsonResult({ ok: false, type: typeRaw, error: 'type harus "debug" atau "release"' })
+    }
+    const type = typeRaw as ApkType
+    let apkRel: string | undefined
+    let build: any
+    if (input?.build !== false) {
+      build = parseRes(await buildApk({ type }, ctx))
+      if (!build?.ok) {
+        return jsonResult({ ok: false, type, stage: "build", error: String(build?.error ?? "build APK gagal") })
+      }
+      apkRel = String(build.apk ?? "")
+    } else {
+      apkRel = findApk(root, type)
+      if (!apkRel) {
+        return jsonResult({
+          ok: false,
+          type,
+          stage: "find",
+          error: "tidak ada APK ditemukan di folder build — jalankan dengan build:true (default) atau builder_build_apk dulu",
+        })
+      }
+    }
+    let apkMb: number | undefined
+    try {
+      apkMb = Math.round((fs.statSync(path.join(root, apkRel)).size / (1024 * 1024)) * 100) / 100
+    } catch {}
+
+    let auditApkRes: any
+    let auditSecRes: any
+    const auditErrors: string[] = []
+    if (input?.audit !== false) {
+      auditApkRes = parseRes(await auditApk({ apk_path: apkRel }, ctx))
+      if (!auditApkRes?.ok) auditErrors.push(`audit_apk: ${String(auditApkRes?.error ?? "gagal")}`)
+      auditSecRes = parseRes(await auditApkSecurity({ apk_path: apkRel }))
+      if (!auditSecRes?.ok) auditErrors.push(`audit_apk_security: ${String(auditSecRes?.error ?? "gagal")}`)
+    }
+
+    let runtime: Record<string, unknown>
+    const adb = findExecutable("adb")
+    if (!adb) {
+      runtime = { adb: false, devices: 0, note: "adb tidak ada di PATH — runtime tidak diperiksa (bukan dianggap bersih)" }
+    } else {
+      const dev = await runCommand({ root, program: adb, args: ["devices"], timeoutMs: 8000, signal: ctx?.signal })
+      const devices = dev.output.split("\n").filter((l) => /\tdevice$/.test(l.trim())).length
+      runtime = {
+        adb: true,
+        devices,
+        note: devices > 0
+          ? "device terdeteksi — capture runtime belum ada di pilot ini (deteksi saja)"
+          : "tidak ada device/emulator terdeteksi — screenshot runtime dilewati, bukan dikarang",
+      }
+    }
+
+    return jsonResult({
+      ok: auditErrors.length === 0,
+      type,
+      apk: apkRel,
+      ...(apkMb !== undefined ? { apk_mb: apkMb } : {}),
+      ...(build ? { build: { ok: true, apk: build.apk } } : {}),
+      ...(auditApkRes ? { audit: auditApkRes } : {}),
+      ...(auditSecRes ? { audit_security: auditSecRes } : {}),
+      runtime,
+      ...(auditErrors.length ? { errors: auditErrors } : {}),
+    })
+  }
+
   const tuiThemeAudit = async (input: any) => {
     let themesRaw: Record<string, unknown> | undefined
     const readThemesFile = (raw: string): Record<string, unknown> => {
@@ -2849,7 +3020,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
   }
 }
 
@@ -3811,6 +3982,76 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiThemeAudit,
+      })
+      editor.add({
+        name: "web_studio",
+        description:
+          "Web Studio (pilot): one-shot orchestration over the existing preview/screenshot/audit/build tools — ensure preview (or use an explicit url), screenshot, run selected audits (layout/contrast/accessibility/performance/web_security/secrets/slop, deps on request), optional web build. Audit errors are reported per audit; findings are the report content, not studio failures.",
+        input: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "Explicit http(s) target (screenshot only; DOM audits follow project preview+route)" },
+            route: { type: "string", description: "Route to set/audit (default: saved route or /)" },
+            port: { type: "integer", minimum: 1, maximum: 65535 },
+            preview: { type: "boolean", description: "Force preview ensure even with explicit url (default false when url given)" },
+            screenshot: { type: "boolean", description: "Capture a PNG screenshot (default true)" },
+            width: { type: "integer" },
+            height: { type: "integer" },
+            audits: { type: "array", items: { type: "string" }, description: "Subset of layout|contrast|accessibility|performance|web_security|secrets|slop|deps" },
+            dir: { type: "string", description: "Subdir for static audits (secrets/slop/web_security)" },
+            build: { type: "boolean", description: "Also run builder_build_web at the end (default false)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            url: { type: "string" },
+            route: { type: "string" },
+            screenshot: { type: "string" },
+            audits: { type: "object", additionalProperties: true },
+            build: { type: "object", additionalProperties: true },
+            errors: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.webStudio,
+      })
+      editor.add({
+        name: "apk_studio",
+        description:
+          "APK Studio (pilot): build APK (default) or reuse the latest found, static audit (manifest/permissions/size) + APK security audit, and an honest runtime detection (adb/device presence only — no fabricated runtime screenshots).",
+        input: {
+          type: "object",
+          properties: {
+            type: { type: "string", description: "debug | release (default debug)" },
+            build: { type: "boolean", description: "Build first (default true); false reuses the latest APK in build output" },
+            audit: { type: "boolean", description: "Run audit_apk + audit_apk_security (default true)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            type: { type: "string" },
+            apk: { type: "string" },
+            apk_mb: { type: "number" },
+            audit: { type: "object", additionalProperties: true },
+            audit_security: { type: "object", additionalProperties: true },
+            runtime: { type: "object", additionalProperties: true },
+            errors: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.apkStudio,
       })
       editor.add({
         name: "tui_studio",
