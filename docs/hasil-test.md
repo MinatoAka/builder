@@ -485,3 +485,25 @@ bagian Level 3 di atas.
   dan tidak ada kredensial baru yang disimpan.
 - Suite: cepat tests 82 pass 82; typecheck bersih. Total dengan
   slow-suite 119 (82 cepat + 37 lambat).
+
+### v0.26.0 — TUI Studio pilot (2026-12-24)
+
+- **Baru `builder_tui_studio`** (tool ke-38, grup tui): satu alur
+  orkestrasi di atas fungsi internal yang sudah ada — deteksi
+  preset bahasa → capture → audit → keys opsional → screenshot →
+  matrix opsional → satu laporan, sesi dibersihkan kecuali
+  `keepSession:true`.
+- **Preset multi-bahasa yang umum saja** (`detectTuiPreset` murni
+  di `src/tui.ts`): Go (`go.mod`, layout `cmd/*` tunggal),
+  Rust (`Cargo.toml`→`cargo run`), Python (`main.py`/`app.py`/
+  `[project.scripts]` pyproject), TypeScript (tsconfig +
+  script tui/start/dev atau main .ts), Node (script/main/index.js).
+  Deteksi subdir tanpa command eksplisit ditolak jujur (cwd sesi
+  = root proyek). Lapisan tmux menangkap ANSI dari bahasa apa pun.
+- Test: 5 unit preset cepat (semua bahasa + error jujur +
+  registrasi grup) dan 1 integrasi slow terhadap tmux sungguhan
+  (fixture Python: deteksi→capture→keys echo→audit→cleanup).
+  Smoke slow ter-target itu lulus lokal; suite slow penuh tidak
+  dijalankan ulang di mesin ini — CI yang menjalankannya.
+- Suite cepat: tests 87, pass 87, fail 0 (duration_ms
+  42295.052119); typecheck bersih. Total 125 (87 cepat + 38 slow).

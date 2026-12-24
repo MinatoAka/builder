@@ -882,6 +882,43 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("builder_tui_studio: deteksi preset python + capture + audit dalam satu laporan", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "main.py"),
+      [
+        "import time, sys",
+        "print('STUDIO READY banner')",
+        "print('menu: q keluar')",
+        "sys.stdout.flush()",
+        "for line in sys.stdin:",
+        "    print(f'ECHO {line.strip()}')",
+        "    sys.stdout.flush()",
+        "    if line.strip() == 'q': break",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed } = await call("builder_tui_studio", {
+        waitFor: "STUDIO READY",
+        waitMs: 15000,
+        keys: ["halo", "Enter"],
+        screenshot: false,
+      })
+      if (!parsed.ok && /tmux|sesi TUI tidak dikenal/.test(String(parsed.error ?? ""))) return
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.equal(parsed.lang, "python")
+      assert.deepEqual(parsed.command, ["python3", "main.py"])
+      assert.match(parsed.screen, /STUDIO READY/)
+      assert.match(parsed.screen, /ECHO halo/)
+      assert.equal(parsed.session_kept, false)
+      assert.equal(parsed.session, undefined)
+    } finally {
+      cleanup()
+    }
+  })
+
   test("tui_matrix: app yang mati di start pertama di-retry, bukan gagal selamanya", async () => {
     const root = tempRoot()
     const script = path.join(root, "flaky.js")

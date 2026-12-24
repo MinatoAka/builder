@@ -24,7 +24,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -338,7 +338,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("tiga puluh tujuh tool terdaftar dengan nama builder_*", async () => {
+  test("tiga puluh delapan tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -375,6 +375,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_tui_matrix",
         "builder_tui_render",
         "builder_tui_screenshot",
+        "builder_tui_studio",
         "builder_tui_theme_audit",
         "builder_webfetch",
         "builder_worktree",
@@ -1921,5 +1922,70 @@ describe("hook shell → builder_get_errors", () => {
     })
     const { parsed } = await call("builder_get_errors", {})
     assert.ok(parsed.errors.some((e: any) => e.file === "src/x.ts" && e.line === 7))
+  })
+})
+
+describe("detectTuiPreset (TUI Studio)", () => {
+  const fixture = (files: Record<string, string>) => {
+    const root = tempRoot()
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(root, rel)
+      fs.mkdirSync(path.dirname(abs), { recursive: true })
+      fs.writeFileSync(abs, content)
+    }
+    return root
+  }
+
+  test("go: root, layout cmd/* tunggal, dan lang eksplisit", () => {
+    assert.deepEqual(detectTuiPreset(fixture({ "go.mod": "module x\n" })).preset, {
+      lang: "go",
+      command: ["go", "run", "."],
+      source: "go.mod",
+    })
+    const cmd = detectTuiPreset(
+      fixture({ "go.mod": "module x\n", "cmd/myapp/main.go": "package main\n" }),
+    )
+    assert.deepEqual(cmd.preset?.command, ["go", "run", "./cmd/myapp"])
+    assert.equal(detectTuiPreset(fixture({ "Cargo.toml": "[package]\n" }), "rust").preset?.lang, "rust")
+  })
+
+  test("rust/python: cargo run, main.py, pyproject scripts", () => {
+    assert.deepEqual(detectTuiPreset(fixture({ "Cargo.toml": "[package]\n" })).preset?.command, ["cargo", "run"])
+    assert.deepEqual(detectTuiPreset(fixture({ "main.py": "print('hi')\n" })).preset, {
+      lang: "python",
+      command: ["python3", "main.py"],
+      source: "main.py",
+    })
+    const py = detectTuiPreset(
+      fixture({ "pyproject.toml": "[project]\nname=\"x\"\n[project.scripts]\nmy-tui = \"x:main\"\n" }),
+    )
+    assert.deepEqual(py.preset?.command, ["python3", "-m", "my_tui"])
+  })
+
+  test("typescript/node: script tui didahulukan, main sebagai fallback", () => {
+    const ts = detectTuiPreset(
+      fixture({
+        "package.json": JSON.stringify({ scripts: { tui: "bun src/index.ts", start: "node index.js" } }),
+        "tsconfig.json": "{}\n",
+        "bun.lockb": "",
+      }),
+    )
+    assert.equal(ts.preset?.lang, "typescript")
+    assert.deepEqual(ts.preset?.command, ["bun", "run", "tui"])
+    const node = detectTuiPreset(fixture({ "package.json": JSON.stringify({ main: "app.js" }), "app.js": "" }))
+    assert.deepEqual(node.preset, { lang: "node", command: ["node", "app.js"], source: "package.json main (app.js)" })
+  })
+
+  test("lang tak dikenal & direktori kosong: error jujur dengan kandidat", () => {
+    assert.match(detectTuiPreset(fixture({}), "rust").error ?? "", /preset rust tidak terdeteksi/)
+    assert.match(detectTuiPreset(fixture({}), "klingon").error ?? "", /lang tidak dikenal/)
+    const empty = detectTuiPreset(fixture({}))
+    assert.equal(empty.preset, undefined)
+    assert.match(empty.error ?? "", /command eksplisit/)
+  })
+
+  test("builder_tui_studio terdaftar di grup tui", async () => {
+    const { defs } = await loadPlugin(tempRoot())
+    assert.ok(defs.has("builder_tui_studio"), [...defs.keys()].filter((k) => k.includes("studio")).join(","))
   })
 })

@@ -44,6 +44,7 @@ import {
   auditTuiTheme,
   displayWidth,
   captureTuiSession,
+  detectTuiPreset,
   GRADIENT_PRESETS,
   gradientGoSnippet,
   gradientText,
@@ -124,6 +125,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_tui_screenshot",
     "builder_tui_theme_audit",
     "builder_tui_matrix",
+    "builder_tui_studio",
   ],
   bench: ["builder_bench", "builder_bench_compare", "builder_bench_cmd", "builder_backtest_sweep"],
   test: ["builder_test_cmd"],
@@ -1911,6 +1913,155 @@ function buildTools(state: State) {
     return jsonResult({ ok: failures === 0, cells: rowsOut.length, failures, rows: rowsOut })
   }
 
+  // TUI Studio: satu alur orkestrasi di atas tool tui yang sudah ada —
+  // deteksi preset bahasa (umum saja) atau command eksplisit → capture
+  // → audit → keys opsional → screenshot → matrix opsional → laporan.
+  const tuiStudio = async (input: any, ctx: any) => {
+    const parseRes = (res: any): any => {
+      try {
+        return typeof res?.content === "string" ? JSON.parse(res.content) : res?.output
+      } catch {
+        return { ok: false, error: "hasil tool internal tidak bisa diparse" }
+      }
+    }
+    const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    let dirAbs = root
+    if (str(input?.dir)) {
+      const resolved = resolveInsideProject(root, str(input.dir))
+      if (!resolved.ok) return jsonResult({ ok: false, error: `dir di luar proyek: ${input.dir}` })
+      dirAbs = resolved.abs
+    }
+    const explicit = Array.isArray(input?.command) && input.command.length > 0
+    let command: string[] | undefined
+    if (explicit) {
+      const parsedCommand: string[] = input.command.map((c: unknown) => (typeof c === "string" ? c : ""))
+      command = parsedCommand
+      if (parsedCommand.some((c: string) => !c || c.length > 500) || parsedCommand.length > 50) {
+        return jsonResult({ ok: false, error: "command harus array string tidak kosong (maks. 50 item)" })
+      }
+    }
+    const langReqRaw = str(input?.lang).toLowerCase()
+    const det = detectTuiPreset(dirAbs, langReqRaw || "auto")
+    if (!command && dirAbs !== root) {
+      return jsonResult({
+        ok: false,
+        lang: langReqRaw || "auto",
+        candidates: det.candidates,
+        error: "dir bukan root proyek: sesi TUI berjalan di root proyek — beri command eksplisit yang relatif terhadap root, atau jalankan studio dari root proyek",
+      })
+    }
+    if (!command) command = det.preset?.command
+    const lang = det.preset?.lang ?? (explicit ? (langReqRaw && langReqRaw !== "auto" ? langReqRaw : "custom") : undefined)
+    if (!command) {
+      return jsonResult({
+        ok: false,
+        lang: langReqRaw || "auto",
+        candidates: det.candidates,
+        error: det.error ?? "preset bahasa tidak terdeteksi — beri command eksplisit",
+      })
+    }
+    const cols = clampInt(input?.cols, 80, 20, 300) ?? 80
+    const rows = clampInt(input?.rows, 24, 10, 100) ?? 24
+    const waitMs = clampInt(input?.waitMs, 10000, 100, 30000) ?? 10000
+    const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
+
+    const started = parseRes(
+      await tuiCapture({ command, cols, rows, waitMs, waitFor, color: true, env: input?.env }, ctx),
+    )
+    if (!started?.ok) {
+      return jsonResult({
+        ok: false,
+        lang,
+        preset_source: det.preset?.source,
+        command,
+        candidates: det.candidates,
+        error: `start: ${String(started?.error ?? "capture awal gagal")}`,
+      })
+    }
+    const session = String(started.session ?? "")
+    let ansi = String(started.screen_ansi ?? started.screen ?? "")
+    let failures = 0
+    let keysError: string | undefined
+    try {
+      if (input?.keys !== undefined || input?.mouse !== undefined) {
+        const keysParsed = parseRes(
+          await tuiKeys({ session, keys: input.keys, mouse: input.mouse, waitFor, waitMs: input?.waitMs, color: true }, ctx),
+        )
+        if (!keysParsed?.ok) {
+          keysError = String(keysParsed?.error ?? "keys/mouse gagal")
+          failures++
+        } else {
+          ansi = String(keysParsed.screen_ansi ?? keysParsed.screen ?? ansi)
+        }
+      }
+      const audit = auditTuiText(ansi, cols)
+      if (audit.issues.some((i) => i.severity === "high")) failures++
+
+      let screenshot: string | undefined
+      let screenshotError: string | undefined
+      if (input?.screenshot !== false) {
+        const plain = stripAnsi(ansi)
+        const colsDetected = Math.max(1, ...plain.split("\n").map((l) => displayWidth(l)))
+        const shotAbs = path.join(os.tmpdir(), `builder-tui-studio-${crypto.randomBytes(4).toString("hex")}.png`)
+        const shot = await screenshotScreenText(ansi, shotAbs, {
+          width: Math.min(2400, colsDetected * 9 + 48),
+          height: Math.min(2000, plain.split("\n").length * 21 + 48),
+          title: `TUI Studio ${lang} ${cols}x${rows}`,
+          signal: ctx?.signal,
+        })
+        if (shot.ok) screenshot = shotAbs
+        else screenshotError = shot.error ?? "screenshot gagal"
+      }
+
+      let matrix: Record<string, unknown> | undefined
+      const wantMatrix = input?.matrix === true || Array.isArray(input?.sizes) || Array.isArray(input?.themes)
+      if (wantMatrix) {
+        const m = parseRes(
+          await tuiMatrixTool(
+            {
+              command,
+              sizes: input?.sizes,
+              themes: input?.themes,
+              scenarios: [{ keys: input?.keys, mouse: input?.mouse, waitFor }],
+              screenshot: input?.screenshot !== false,
+              goldenDir: input?.goldenDir,
+              env: input?.env,
+              waitMs: input?.waitMs,
+            },
+            ctx,
+          ),
+        )
+        matrix = { cells: m?.cells ?? 0, failures: m?.failures ?? 1, rows: Array.isArray(m?.rows) ? m.rows : [] }
+        if (typeof m?.error === "string" && m.error) keysError = keysError ?? m.error
+        failures += typeof m?.failures === "number" ? m.failures : 1
+      }
+
+      const keep = input?.keepSession === true
+      return jsonResult({
+        ok: failures === 0,
+        lang,
+        preset_source: det.preset?.source,
+        command,
+        candidates: det.candidates,
+        session: keep ? session : undefined,
+        session_kept: keep,
+        screen: stripAnsi(ansi).slice(0, 2000),
+        audit: { issues: audit.issues.slice(0, 20), total_issues: audit.issues.length, lines: audit.lines, cols, colors: audit.colors },
+        ...(keysError ? { keys_error: keysError } : {}),
+        ...(screenshot ? { screenshot } : {}),
+        ...(screenshotError ? { screenshot_error: screenshotError } : {}),
+        ...(matrix ? { matrix } : {}),
+        ...(failures > 0 ? { failures } : {}),
+      })
+    } finally {
+      if (input?.keepSession !== true) {
+        try {
+          await tuiCapture({ session, stop: true }, ctx)
+        } catch {}
+      }
+    }
+  }
+
   const tuiThemeAudit = async (input: any) => {
     let themesRaw: Record<string, unknown> | undefined
     const readThemesFile = (raw: string): Record<string, unknown> => {
@@ -2698,7 +2849,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
   }
 }
 
@@ -3660,6 +3811,52 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.tuiThemeAudit,
+      })
+      editor.add({
+        name: "tui_studio",
+        description:
+          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI).",
+        input: {
+          type: "object",
+          properties: {
+            dir: { type: "string", description: "Project subdir for preset detection (default: project root; execution cwd stays project root — subdir needs explicit command)" },
+            lang: { type: "string", description: "go | rust | python | typescript | node | auto (default auto-detect)" },
+            command: { type: "string", items: { type: "string" }, description: "Explicit run command array; overrides the detected preset" },
+            cols: { type: "integer", minimum: 20, maximum: 300 },
+            rows: { type: "integer", minimum: 10, maximum: 100 },
+            waitMs: { type: "integer", minimum: 100, maximum: 30000 },
+            waitFor: { type: "string", description: "Wait until screen text matches this pattern/substring" },
+            keys: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional key/mouse steps forwarded to builder_tui_keys" },
+            mouse: { type: "object", additionalProperties: true },
+            env: { type: "object", additionalProperties: true },
+            screenshot: { type: "boolean", description: "Capture a PNG screenshot of the screen (default true)" },
+            matrix: { type: "boolean", description: "Also run the size/theme matrix (default: only when sizes/themes given)" },
+            sizes: { type: "array", items: { type: "object", additionalProperties: true } },
+            themes: { type: "array", items: { type: "object", additionalProperties: true } },
+            goldenDir: { type: "string" },
+            keepSession: { type: "boolean", description: "Keep the tmux session alive after the report (default false)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            lang: { type: "string" },
+            preset_source: { type: "string" },
+            command: { type: "array", items: { type: "string" } },
+            session: { type: "string" },
+            screen: { type: "string" },
+            audit: { type: "object", additionalProperties: true },
+            screenshot: { type: "string" },
+            matrix: { type: "object", additionalProperties: true },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.tuiStudio,
       })
       editor.add({
         name: "bench",

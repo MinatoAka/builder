@@ -1,4 +1,6 @@
 import * as crypto from "node:crypto"
+import * as fs from "node:fs"
+import * as path from "node:path"
 import { runCommand } from "./build.ts"
 import { findExecutable } from "./screenshot.ts"
 
@@ -1039,5 +1041,169 @@ export function auditTuiTheme(
       colorblind.protanopia.verdict,
       colorblind.deuteranopia.verdict,
     ]),
+  }
+}
+
+// --- preset bahasa untuk TUI Studio -------------------------------------------
+// Deteksi murni dari file penanda proyek (tanpa mengeksekusi apa pun).
+// capture tmux di atasnya tidak peduli bahasanya — Go/Rust/Python/TS
+// semuanya menghasilkan ANSI yang sama untuk diaudit. Preset hanya
+// MENYARANKAN command jalan; pemanggil selalu bisa override eksplisit.
+// Bahasa yang umum saja: go, rust, python, typescript, node.
+
+export type TuiPresetLang = "go" | "rust" | "python" | "typescript" | "node"
+
+export interface TuiPreset {
+  lang: TuiPresetLang
+  command: string[]
+  source: string
+}
+
+const TUI_LANG_ALIASES: Record<string, TuiPresetLang> = {
+  go: "go",
+  golang: "go",
+  rust: "rust",
+  rs: "rust",
+  python: "python",
+  py: "python",
+  typescript: "typescript",
+  ts: "typescript",
+  node: "node",
+  nodejs: "node",
+  js: "node",
+}
+
+function detectPackageManagerLocal(rootAbs: string): string {
+  if (fs.existsSync(path.join(rootAbs, "bun.lockb")) || fs.existsSync(path.join(rootAbs, "bun.lock"))) return "bun"
+  if (fs.existsSync(path.join(rootAbs, "pnpm-lock.yaml"))) return "pnpm"
+  if (fs.existsSync(path.join(rootAbs, "yarn.lock"))) return "yarn"
+  return "npm"
+}
+
+export function detectTuiPreset(
+  rootAbs: string,
+  requested?: string,
+): { preset?: TuiPreset; candidates: string[]; error?: string } {
+  const candidates: string[] = []
+  const exists = (rel: string) => fs.existsSync(path.join(rootAbs, rel))
+  const readJson = (rel: string): any => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(rootAbs, rel), "utf8"))
+    } catch {
+      return undefined
+    }
+  }
+
+  const goPreset = (): TuiPreset | undefined => {
+    if (!exists("go.mod")) return undefined
+    candidates.push("go.mod")
+    let pkgArg = "."
+    let source = "go.mod"
+    try {
+      const mains = fs
+        .readdirSync(path.join(rootAbs, "cmd"), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && exists(path.join("cmd", e.name, "main.go")))
+        .map((e) => e.name)
+      if (mains.length === 1) {
+        pkgArg = `./cmd/${mains[0]}`
+        source = `cmd/${mains[0]}/main.go`
+      }
+    } catch {}
+    return { lang: "go", command: ["go", "run", pkgArg], source }
+  }
+
+  const rustPreset = (): TuiPreset | undefined => {
+    if (!exists("Cargo.toml")) return undefined
+    candidates.push("Cargo.toml")
+    return { lang: "rust", command: ["cargo", "run"], source: "Cargo.toml" }
+  }
+
+  const pythonPreset = (): TuiPreset | undefined => {
+    if (exists("main.py")) {
+      candidates.push("main.py")
+      return { lang: "python", command: ["python3", "main.py"], source: "main.py" }
+    }
+    if (exists("app.py")) {
+      candidates.push("app.py")
+      return { lang: "python", command: ["python3", "app.py"], source: "app.py" }
+    }
+    if (exists("pyproject.toml")) {
+      candidates.push("pyproject.toml")
+      try {
+        const text = fs.readFileSync(path.join(rootAbs, "pyproject.toml"), "utf8")
+        const m = text.match(/\[project\.scripts\][^\[]*?^([A-Za-z0-9_-]+)\s*=/m)
+        if (m) {
+          return {
+            lang: "python",
+            command: ["python3", "-m", m[1].replace(/-/g, "_")],
+            source: `pyproject.toml [project.scripts] ${m[1]}`,
+          }
+        }
+      } catch {}
+    }
+    return undefined
+  }
+
+  const jsPreset = (wantTs: boolean): TuiPreset | undefined => {
+    const pkg = readJson("package.json")
+    if (!pkg || typeof pkg !== "object") return undefined
+    candidates.push("package.json")
+    const isTs = exists("tsconfig.json") || (typeof pkg.main === "string" && /\.tsx?$/.test(pkg.main))
+    if (wantTs && !isTs) return undefined
+    if (!wantTs && isTs) return undefined
+    const pm = detectPackageManagerLocal(rootAbs)
+    const scripts = (pkg as any).scripts && typeof pkg.scripts === "object" ? (pkg.scripts as Record<string, unknown>) : {}
+    const script = ["tui", "start", "dev"].find((s) => typeof scripts[s] === "string" && String(scripts[s]).trim())
+    if (script) {
+      return {
+        lang: isTs ? "typescript" : "node",
+        command: [pm, "run", script],
+        source: `package.json scripts.${script}`,
+      }
+    }
+    const main = typeof pkg.main === "string" && pkg.main.trim() ? pkg.main.trim() : ""
+    if (main && exists(main)) {
+      if (isTs) {
+        return { lang: "typescript", command: pm === "bun" ? ["bun", "run", main] : ["npx", "tsx", main], source: `package.json main (${main})` }
+      }
+      return { lang: "node", command: ["node", main], source: `package.json main (${main})` }
+    }
+    if (!isTs && exists("index.js")) {
+      return { lang: "node", command: ["node", "index.js"], source: "index.js" }
+    }
+    return undefined
+  }
+
+  const builders: Record<TuiPresetLang, () => TuiPreset | undefined> = {
+    go: goPreset,
+    rust: rustPreset,
+    python: pythonPreset,
+    typescript: () => jsPreset(true),
+    node: () => jsPreset(false),
+  }
+  const order: TuiPresetLang[] = ["go", "rust", "python", "typescript", "node"]
+
+  const req = (requested ?? "auto").trim().toLowerCase()
+  if (req && req !== "auto") {
+    const lang = TUI_LANG_ALIASES[req]
+    if (!lang) {
+      return { candidates, error: `lang tidak dikenal: ${requested} (pilihan: ${order.join(", ")}, auto)` }
+    }
+    const preset = builders[lang]()
+    if (!preset) {
+      return {
+        candidates,
+        error: `preset ${lang} tidak terdeteksi di direktori ini (penanda yang dicari tidak ada) — beri command eksplisit`,
+      }
+    }
+    return { preset, candidates }
+  }
+  for (const lang of order) {
+    const preset = builders[lang]()
+    if (preset) return { preset, candidates }
+  }
+  return {
+    candidates,
+    error: "tidak ada preset bahasa TUI terdeteksi (go.mod/Cargo.toml/main.py|app.py|pyproject.toml/package.json) — beri command eksplisit",
   }
 }
