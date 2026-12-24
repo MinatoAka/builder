@@ -137,17 +137,17 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
 // kata di belakangnya tidak ikut terpicu. Mode semua-grup untuk
 // proyek besar tersedia manual lewat /builder-on.
 const BUILD_INTENT =
-  /\b(build\s+(web|apk|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk|aplikasi|proyek)|compile\s+(web|apk|proyek)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(studio\s+(web|apk)|web\s+studio|apk\s+studio)|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
+  /\b(build\s+(web|apk(?:nya)?|production|bundle|app|aplikasi|proyek|versi\s+rilis)|bangun\s+(web|apk(?:nya)?|aplikasi|proyek)|compile\s+(web|apk(?:nya)?|proyek)|(membuat|buat|buatkan|bikin|hasilkan|package|kemas|make|create|generate|produce)\s+((a|an|the)\s+)?(web|apk|aplikasi|app|bundle|proyek|project|android|application)|siapkan\s+rilis|rilis\s+(web|apk)|production\s+build|(studio\s+(web|apk)|web\s+studio|apk\s+studio)|(npm|pnpm|yarn|bun)\s+(run\s+)?build|vite\s+build|ekspor\s+webp?)\b/i
 const AUDIT_INTENT =
-  /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|overflow)\b|\b(websocket|web\s*socket|ws\s*probe|probe\s*ws|endpoint\s*ws)\b|\b(ws|wss):\/\/|\b(cek|probe|tes|test|connect|hubungkan)\s+(ws|wss)\b/i
+  /\b(audit|security|keamanan|performa|performance|kontras|contrast|aksesibilitas|accessibility|secret|bocor|cve|vuln\w*|kerentanan|scan\s+(kode|code|codebase|repo|repository|proyek|project)|overflow)\b|\b(websocket|web\s*socket|ws\s*probe|probe\s*ws|endpoint\s*ws)\b|\b(ws|wss):\/\/|\b(cek|probe|tes|test|connect|hubungkan)\s+(ws|wss)\b/i
 const CLEAN_INTENT =
-  /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache))\b/i
+  /\b(clean\s+(build|cache|dist|folder|proyek|project)|bersihkan\s+(cache|dist|build|folder|proyek|output)|kosongkan\s+(cache|dist|build|folder|output)|clear\s+cache|cleanup|hapus\s+(folder\s+)?(dist|cache|build|output))\b|\b(clean\s+up|clear\s+out)\b[^.?\n]{0,30}\b(dist|cache|build|folder|output)\b/i
 const TUI_INTENT =
-  /\b(tui|tmux|ansi)\b|\bterminal\b[^.]{0,40}\b(capture|tangkap|screenshot|layar|render|audit|matrix|tema|theme|gradien|gradient)\b|\b(capture|tangkap|screenshot|render|audit|matrix)\b[^.]{0,24}\b(terminal|tui)\b/i
+  /\b(tui|tmux|ansi|tampilan\s+terminal|terminal\s+(display|screen|view))\b|\bterminal\b[^.]{0,40}\b(capture|tangkap|screenshot|layar|render|audit|matrix|tema|theme|gradien|gradient)\b|\b(capture|tangkap|screenshot|render|audit|matrix)\b[^.]{0,24}\b(terminal|tui)\b|\b(cek|check|periksa|inspect|lihat|show|display|tampilkan)\s+[^.?\n]{0,30}\bterminal\b/i
 const BENCH_INTENT =
-  /\b(bench\w*|benchmark|backtest|sweep|bandingkan\s+(performa|kecepatan)|ukur\s+(performa|kecepatan|kinerja)|profiling|pprof)\b/i
+  /\b(bench\w*|benchmark|backtest|sweep|bandingkan\s+(performa|kecepatan)|ukur\s+(performa|kecepatan|kinerja)|profiling|pprof)\b|\b(cek|check|ukur|measure|lihat|look\sat|bandingkan|compare)\s+[^.?\n]{0,30}\b(kecepatan|performa|performance|kinerja|speed)\b/i
 const TEST_INTENT =
-  /\b((jalankan|run|execute|exec|terapkan)\s+(test|tes|typecheck|tsc|go\s+vet|pytest|suite)|typecheck|tipe\s*check|go\s+vet|pytest\b|npm\s+test|go\s+test)\b/i
+  /\b((jalankan|run|execute|exec|terapkan|cek|periksa|verifikasi|mulai)\s+(the\s+)?(tests?|tes|typecheck|tsc|go\s+vet|pytest|suite|pengujian)|typecheck|tipe\s*check|go\s+vet|pytest\b|npm\s+test|go\s+test)\b|\b(cek|check|periksa|jalankan|run|verifikasi)\b[^.?\n]{0,30}\b(tests?|tes|pengujian|suite)\b|\b(jalankan\s+)?(tes|tests?)\s+(sekarang|now)\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text

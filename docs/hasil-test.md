@@ -533,3 +533,17 @@ sudah ada — tanpa mesin baru:
   (duration_ms 65386.749194); typecheck bersih. Slow studio
   ter-target lulus lokal; suite slow penuh tidak dijalankan ulang
   di mesin ini — CI yang menjalankannya. Total 127 (88 + 39).
+
+### v0.27.1 — fleksibilitas intent dua bahasa (2026-12-25)
+
+Baterai frasa alami pengguna (ID + EN) membuktikan banyak frasa
+luput dari regex intent lama. Perluasan konservatif per grup:
+build (membuat/buatkan/bikin/hasilkan/package/kemas + make/create/
+generate/produce, `apknya`), audit (kerentanan, scan kode/code),
+test (verifikasi/pengujian, artikel opsional “the”, jamak
+“tests”, “tes sekarang/run tests now”), bench (cek/measure +
+kecepatan/speed), clean (kosongkan, clean up), tui (cek tampilan
+terminal, check the terminal screen). Negatif lama tetap bersih
+(“build me a login page”, “buka terminal baru di vscode”).
+Suite cepat: tests 88, pass 88, fail 0 (duration_ms
+74037.405337); typecheck bersih.

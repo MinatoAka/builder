@@ -230,6 +230,23 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("jangan test dulu, coding saja"), [])
     assert.deepEqual(detectBuilderGroups("probe endpoint websocket ini"), ["audit"])
     assert.deepEqual(detectBuilderGroups("cek ws wss://example.invalid/socket"), ["audit"])
+    // Fleksibilitas frasa alami (baterai 2026-12-25): kata kerja buat/cek/tes alami.
+    assert.deepEqual(detectBuilderGroups("buatkan apk dari proyek ini"), ["build"])
+    assert.deepEqual(detectBuilderGroups("package apk sekarang"), ["build"])
+    assert.deepEqual(detectBuilderGroups("periksa kerentanan kode ini"), ["audit"])
+    assert.deepEqual(detectBuilderGroups("scan kode ini"), ["audit"])
+    assert.deepEqual(detectBuilderGroups("cek test suite"), ["test"])
+    assert.deepEqual(detectBuilderGroups("tes sekarang"), ["test"])
+    assert.deepEqual(detectBuilderGroups("cek kecepatan fungsi ini"), ["bench"])
+    assert.deepEqual(detectBuilderGroups("kosongkan dist"), ["clean"])
+    assert.deepEqual(detectBuilderGroups("cek tampilan terminal ini"), ["tui"])
+    // Frasa Inggris (pengguna global): paralel dengan frasa Indonesia di atas.
+    assert.deepEqual(detectBuilderGroups("make an apk for this project"), ["build"])
+    assert.deepEqual(detectBuilderGroups("run the tests"), ["test"])
+    assert.deepEqual(detectBuilderGroups("run tests now"), ["test"])
+    assert.deepEqual(detectBuilderGroups("clean up the dist folder"), ["clean"])
+    assert.deepEqual(detectBuilderGroups("check the terminal screen"), ["tui"])
+    assert.deepEqual(detectBuilderGroups("measure the speed of this function"), ["bench"])
     assert.deepEqual(detectBuilderGroups("jangan websocket dulu, coding saja"), [])
   })
 
