@@ -129,10 +129,10 @@ const SECRET_PATTERNS: { type: string; regex: RegExp }[] = [
 ]
 
 const GENERIC_ASSIGNMENT =
-  /(?<![A-Za-z0-9])(api[_-]?key|apikey|client[_-]?secret|secret|password|passwd|pwd|access[_-]?token|auth[_-]?token|bearer|token)\b\s*[:=]\s*(?:"([^"]*)"|'([^']*)')/i
+  /(?<![A-Za-z0-9])(session[_-]?cookie|cookie|credential|private[_-]?key|encryption[_-]?key|signing[_-]?key|auth[_-]?key|api[_-]?key|apikey|client[_-]?secret|secret|password|passwd|pwd|access[_-]?token|auth[_-]?token|bearer|token)\b\s*[:=]\s*(?:"([^"]*)"|'([^']*)')/i
 
 const GENERIC_UNQUOTED =
-  /(?<![A-Za-z0-9])(api[_-]?key|apikey|client[_-]?secret|secret|password|passwd|pwd|access[_-]?token|auth[_-]?token|bearer|token)\b\s*[:=]\s*([^\s;,\]]+)/i
+  /(?<![A-Za-z0-9])(session[_-]?cookie|cookie|credential|private[_-]?key|encryption[_-]?key|signing[_-]?key|auth[_-]?key|api[_-]?key|apikey|client[_-]?secret|secret|password|passwd|pwd|access[_-]?token|auth[_-]?token|bearer|token)\b\s*[:=]\s*([^\s;,\]]+)/i
 
 const PLACEHOLDER_HINTS = [
   "your-",
@@ -149,6 +149,12 @@ const PLACEHOLDER_HINTS = [
   "process.env",
   "os.environ",
   "getenv",
+  "lookupenv",
+  "env::var",
+  "$_env",
+  "{{",
+  "…",
+  "‹",
   "environ[",
   "vault:",
   "<",
@@ -162,12 +168,18 @@ function looksLikePlaceholder(value: string): boolean {
   if (PLACEHOLDER_HINTS.some((h) => lower.includes(h))) return true
   if (/^(.)\1+$/.test(v)) return true
   if (v === "password" || v === "test" || v === "secret") return true
+  // Nilai terpotong elipsis ("abcd1234...") adalah tampilan, bukan kredensial utuh.
+  if (v.endsWith("...")) return true
+  // String yang bentuknya nama variabel env kredensial ("MY_API_KEY")
+  // adalah referensi nama, bukan nilai — pola dari scanner rahasia RAE.
+  if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(v) && /(KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL|AUTH)/.test(v)) return true
   return false
 }
 
 function genericSecretType(keyword: string): string {
   const k = keyword.toLowerCase()
   if (k.includes("password") || k === "passwd" || k === "pwd") return "password"
+  if (k.includes("cookie") || k.includes("credential")) return "credential"
   if (k.includes("token") || k === "bearer") return "token"
   if (k.includes("secret")) return "secret"
   return "api_key"

@@ -55,7 +55,7 @@ sisanya nol biaya di sesi biasa.
 | `builder_audit_performance` | Ukuran bundle output build (KB) + waktu load preview (ms). |
 | `builder_audit_accessibility` | Cek tap target <44px, font <12px, dan gambar tanpa `alt`. |
 | `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
-| `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`). |
+| `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`), sadar-placeholder gaya RAE (nama env var sebagai nilai, `${…}`, `LookupEnv`/`env::var`, elipsis, dan sejenisnya tidak ditandai). |
 | `builder_audit_slop` | Cek penanda visual AI-slop: gradien ungu-biru generik, glassmorphism berlebihan, emoji ikon, copy placeholder/pemasaran generik. |
 | `builder_audit_deps` | Cek dependensi web (npm/pnpm/yarn/bun) dan Go yang usang/kena CVE. |
 | `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis, remote, dan runtime (browser headless: header aktual, flag cookie, mixed content, resource yang dimuat). |

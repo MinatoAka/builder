@@ -1541,8 +1541,19 @@ describe("level 5: audit_secrets", () => {
         'export const AWS = "AKIA1234567890ABCDEF"',
         "const fromEnv = process.env.API_KEY",
         'const tmpl = "your-api-key-here"',
+        'const apiKey = "MY_API_KEY"',
+        'const token = "abcd1234..."',
+        'const session_cookie = "sesi-nyata-123456"',
         "",
       ].join("\n"),
+    )
+    fs.writeFileSync(
+      path.join(root, "src/main.go"),
+      'package main\n\nfunc f() { apiKey := os.LookupEnv("API_KEY_2") }\n',
+    )
+    fs.writeFileSync(
+      path.join(root, "src/main.rs"),
+      'fn f() { let api_key = std::env::var("API_KEY_2").unwrap(); }\n',
     )
     fs.writeFileSync(path.join(root, "src/key.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n")
     fs.writeFileSync(path.join(root, "node_modules/pkg/x.js"), 'const k = "sk-' + "y".repeat(32) + '"\n')
@@ -1556,6 +1567,12 @@ describe("level 5: audit_secrets", () => {
     assert.ok(types.includes("src/app.ts:1:openai_key"), JSON.stringify(types))
     assert.ok(types.includes("src/app.ts:2:aws_access_key"), JSON.stringify(types))
     assert.ok(types.includes("src/key.pem:1:private_key"), JSON.stringify(types))
+    // Adopsi sadar-placeholder (gaya RAE checks/secrets): nama env var
+    // sebagai nilai, elipsis, LookupEnv/env::var bukan kredensial asli.
+    assert.ok(!types.includes("src/app.ts:5:api_key"), JSON.stringify(types))
+    assert.ok(!types.includes("src/app.ts:6:token"), JSON.stringify(types))
+    assert.ok(types.includes("src/app.ts:7:credential"), JSON.stringify(types))
+    assert.ok(!parsed.issues.some((i: any) => i.file === "src/main.go" || i.file === "src/main.rs"), JSON.stringify(parsed.issues))
     assert.ok(!parsed.issues.some((i: any) => i.file.startsWith("node_modules/") || i.file.startsWith("dist/")))
     assert.ok(!JSON.stringify(parsed).includes("rahasia-kuat"))
   })

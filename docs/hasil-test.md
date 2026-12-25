@@ -547,3 +547,25 @@ terminal, check the terminal screen). Negatif lama tetap bersih
 (“build me a login page”, “buka terminal baru di vscode”).
 Suite cepat: tests 88, pass 88, fail 0 (duration_ms
 74037.405337); typecheck bersih.
+
+### v0.27.2 — scan rahasia sadar-placeholder (adopsi konsep RAE) (2026-12-25)
+
+Dari pengecekan reverse-api-engineer (via karantina preflight):
+pemindai `checks/secrets.py`-nya membedakan **nama** env var dari
+**nilainya** dan menyaring placeholder/interpolasi agar contoh dan
+referensi env tidak ditandai sebagai kredensial asli. Diadopsi
+polanya ke `scanSecrets` builder (implementasi ulang, bukan salinan):
+
+- Hint placeholder ditambah: `lookupenv`, `env::var`, `$_env`,
+  `{{…}}`, elipsis `…` dan `‹`.
+- Nilai berbentuk nama variabel env kredensial
+  (`^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$` ber-segmen KEY/TOKEN/SECRET/
+  PASSWORD/COOKIE/CREDENTIAL/AUTH) dianggap referensi, bukan nilai.
+- Kata kunci generik diperluas: `session_cookie`, `cookie`,
+  `credential`, `private_key`, `encryption_key`, `signing_key`,
+  `auth_key` — terpetakan ke tipe baru `credential`.
+- Test fixture diperluas: env-name & elipsis lolos, LookupEnv/
+  env::var lolos, session_cookie nyata tetap tertandai.
+
+Suite cepat: tests 88, pass 88, fail 0 (duration_ms
+66240.552787); typecheck bersih.
