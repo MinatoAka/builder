@@ -623,3 +623,17 @@ deterministik, bukan vonis selera:
 
 Suite cepat: tests 93, pass 93, fail 0 (duration_ms
 64847.051173); typecheck bersih. Total 132 (93 cepat + 39 slow).
+
+### v0.28.1 — perbaikan skema command tui_studio (2026-12-26)
+
+Bug tercatat di memory global (`harness-tool-bugs-2026-12`, sesi
+ROCaS 25 Des): deskripsi `builder_tui_studio` menyebut command
+sebagai run command array, tetapi skema inputnya bertipe
+`string` — mengirim array gagal di validasi harness. Diperbaiki
+menjadi `type: "array"` (satu baris) + asersi regresi pada test
+registrasi grup tui. Penyebabnya kesalahan salin pola dari tool
+sebelah saat registrasi awal v0.26.0; jalur studio tanpa command
+eksplisit (preset) tidak pernah terpengaruh.
+
+Suite cepat: tests 93, pass 93, fail 0 (duration_ms
+52378.850449); typecheck bersih.

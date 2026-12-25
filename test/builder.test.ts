@@ -2127,6 +2127,8 @@ describe("detectTuiPreset (TUI Studio)", () => {
   test("builder_tui_studio terdaftar di grup tui", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.ok(defs.has("builder_tui_studio"), [...defs.keys()].filter((k) => k.includes("studio")).join(","))
+    // Regresi harness-tool-bugs-2026-12: command adalah array, bukan string.
+    assert.equal(defs.get("builder_tui_studio").input.properties.command.type, "array")
   })
 
   test("web/apk studio: terdaftar, grup build terpicu frasa studio, gagal jujur di root kosong", async () => {

@@ -4160,7 +4160,7 @@ export default Plugin.define({
           properties: {
             dir: { type: "string", description: "Project subdir for preset detection (default: project root; execution cwd stays project root — subdir needs explicit command)" },
             lang: { type: "string", description: "go | rust | python | typescript | node | auto (default auto-detect)" },
-            command: { type: "string", items: { type: "string" }, description: "Explicit run command array; overrides the detected preset" },
+            command: { type: "array", items: { type: "string" }, description: "Explicit run command array; overrides the detected preset" },
             cols: { type: "integer", minimum: 20, maximum: 300 },
             rows: { type: "integer", minimum: 10, maximum: 100 },
             waitMs: { type: "integer", minimum: 100, maximum: 30000 },
