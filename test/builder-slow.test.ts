@@ -7,7 +7,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import plugin from "../src/index.ts"
 import { aggregateBenchmarks, parseBenchmarkOutput, summarizeTimes } from "../src/build.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, killTuiSession, renderTuiHtml, startTuiSession, stripAnsi, waitForScreen } from "../src/tui.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "builder-test-"))
@@ -943,6 +943,54 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     } finally {
       cleanup()
       server.close()
+    }
+  })
+
+  test("waitForScreen adaptif: pola yang muncul setelah jeda tetap tertangkap", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "late.js")
+    fs.writeFileSync(script, 'setTimeout(() => console.log("LATE READY"), 700);\nsetTimeout(() => {}, 30000);\n')
+    const started = await startTuiSession({ root, command: ["node", script], cols: 80, rows: 24 })
+    if (!started.ok) return // tmux tidak ada di mesin ini
+    try {
+      const t0 = Date.now()
+      const w = await waitForScreen(started.session, root, 8000, undefined, undefined, false, "LATE READY", {
+        pollMs: 50,
+        adaptive: true,
+        maxPollMs: 1000,
+      })
+      assert.equal(w.conditionMet, true, `pola harus tertangkap: ${JSON.stringify(w)}`)
+      assert.match(w.screen, /LATE READY/)
+      assert.ok(Date.now() - t0 < 8000)
+    } finally {
+      await killTuiSession(started.session, root)
+    }
+  })
+
+  test("tui_audit/screenshot cache sesi: layar tidak berubah -> cached:true", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "static.js")
+    fs.writeFileSync(script, 'console.log("STATIC READY");\nconsole.log("baris kedua");\nsetTimeout(() => {}, 30000);\n')
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const cap = await call("builder_tui_capture", { command: ["node", script], waitFor: "STATIC READY", waitMs: 15000 })
+      if (!cap.parsed.ok && /tmux|sesi/.test(cap.parsed.error ?? "")) return
+      assert.equal(cap.parsed.ok, true, JSON.stringify(cap.parsed))
+      const session = cap.parsed.session
+      const a1 = await call("builder_tui_audit", { session })
+      assert.equal(a1.parsed.ok, true, JSON.stringify(a1.parsed))
+      assert.equal(a1.parsed.cached, undefined)
+      const a2 = await call("builder_tui_audit", { session })
+      assert.equal(a2.parsed.cached, true, JSON.stringify(a2.parsed))
+      assert.deepEqual(a2.parsed.issues, a1.parsed.issues)
+      const s1 = await call("builder_tui_screenshot", { session })
+      if (!s1.parsed.ok) return // browser tidak ada di mesin ini — jalur cache tidak bisa dibuktikan
+      const s2 = await call("builder_tui_screenshot", { session })
+      assert.equal(s2.parsed.cached, true, JSON.stringify(s2.parsed))
+      assert.equal(s2.parsed.file, s1.parsed.file)
+      await call("builder_tui_capture", { session, stop: true })
+    } finally {
+      cleanup()
     }
   })
 

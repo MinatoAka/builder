@@ -44,6 +44,8 @@ import {
   auditTuiTheme,
   displayWidth,
   captureTuiSession,
+  type AnsiColorStats,
+  type TuiAuditIssue,
   detectTuiPreset,
   GRADIENT_PRESETS,
   gradientGoSnippet,
@@ -210,10 +212,11 @@ interface State {
       cols: number
       rows: number
       sandbox?: { dir: string; hashes: Map<string, string> }
+      lastAudit?: { hash: string; cols: number; issues: TuiAuditIssue[]; total_issues: number; lines: number; colors: AnsiColorStats }
     }
   >
   /** Screenshot TUI terakhir per sesi (untuk mode bandingkan tui_screenshot). */
-  tuiShots: Map<string, { file: string; plain: string }>
+  tuiShots: Map<string, { file: string; plain: string; width?: number; height?: number; cols?: number }>
   /** Grup tool yang sudah diaktifkan niatnya per sesi (auto-hide builder). */
   activeGroups: Map<string, Set<BuilderGroup>>
   storage?: {
@@ -1241,6 +1244,11 @@ function buildTools(state: State) {
     const rows = clampInt(input?.rows, 24, 10, 100)
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
     const waitMs = clampInt(input?.waitMs, waitFor ? 15000 : 4000, 100, 30000)
+    const pollOpts = {
+      pollMs: clampInt(input?.pollMs, 200, 10, 2000),
+      adaptive: input?.adaptive === true,
+      maxPollMs: clampInt(input?.maxPollMs, 1000, 50, 5000),
+    }
     if (cols === undefined || rows === undefined || waitMs === undefined) {
       return jsonResult({ ok: false, session: "", screen: "", error: "cols harus int 20-300, rows int 10-100, waitMs int 100-30000" })
     }
@@ -1380,7 +1388,7 @@ function buildTools(state: State) {
     const dims = state.tuiSessions.get(session) ?? { cols, rows }
     const sandboxMeta = state.tuiSessions.get(session)?.sandbox
     const color = input?.color === true
-    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, undefined, color, waitFor)
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, undefined, color, waitFor, pollOpts)
     if (waited.error) {
       discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
@@ -1466,6 +1474,11 @@ function buildTools(state: State) {
     }
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
     const waitMs = clampInt(input?.waitMs, 800, 0, 60000) ?? 800
+    const pollOpts = {
+      pollMs: clampInt(input?.pollMs, 200, 10, 2000),
+      adaptive: input?.adaptive === true,
+      maxPollMs: clampInt(input?.maxPollMs, 1000, 50, 5000),
+    }
     const color = input?.color === true
     const sandboxMeta = state.tuiSessions.get(session)?.sandbox
     const before = await captureTuiSession(session, root, ctx?.signal, color)
@@ -1491,7 +1504,7 @@ function buildTools(state: State) {
     if (mouseEvent && !(await sendTuiMouse(session, mouseEvent.action, mouseEvent, root, ctx?.signal))) {
       return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim event mouse ke sesi tmux (sesi mungkin sudah berakhir)" })
     }
-    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color, waitFor)
+    const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color, waitFor, pollOpts)
     if (waited.error) {
       discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
@@ -1524,8 +1537,10 @@ function buildTools(state: State) {
   const tuiAudit = async (input: any, ctx: any) => {
     let screenText = typeof input?.screen === "string" ? input.screen : ""
     let cols: number | undefined
+    let auditSession = ""
     if (typeof input?.session === "string" && input.session) {
       const session = input.session
+      auditSession = session
       if (!state.tuiSessions.has(session)) {
         return jsonResult({ ok: false, issues: [], total_issues: 0, lines: 0, cols: 80, error: `sesi TUI tidak dikenal: ${session}` })
       }
@@ -1536,7 +1551,33 @@ function buildTools(state: State) {
     }
     if (typeof input?.cols === "number") cols = input.cols
     if (cols === undefined || !Number.isInteger(cols) || cols < 10 || cols > 500) cols = 80
+    // Cache audit per sesi: layar identik (hash sama) + cols sama →
+    // hasil audit sebelumnya, tanpa audit ulang.
+    const auditMeta = auditSession ? state.tuiSessions.get(auditSession) : undefined
+    const auditHash = auditMeta ? crypto.createHash("sha256").update(screenText).digest("hex") : ""
+    if (auditMeta?.lastAudit && auditMeta.lastAudit.hash === auditHash && auditMeta.lastAudit.cols === cols) {
+      const c = auditMeta.lastAudit
+      return jsonResult({
+        ok: true,
+        issues: c.issues.slice(0, 50),
+        total_issues: c.total_issues,
+        lines: c.lines,
+        cols,
+        colors: c.colors,
+        cached: true,
+      })
+    }
     const r = auditTuiText(screenText, cols)
+    if (auditMeta) {
+      auditMeta.lastAudit = {
+        hash: auditHash,
+        cols,
+        issues: r.issues,
+        total_issues: r.issues.length,
+        lines: r.lines,
+        colors: r.colors,
+      }
+    }
     const output: Record<string, unknown> = {
       ok: true,
       issues: r.issues.slice(0, 50),
@@ -1677,6 +1718,15 @@ function buildTools(state: State) {
       clampInt(input?.width, Math.min(2400, colsDetected * 9 + 48), 240, 3000) ?? 800,
       clampInt(input?.height, Math.min(2000, lines.length * 21 + 48), 200, 2400) ?? 600,
     )
+    // Cache screenshot per sesi: layar polos identik dengan screenshot
+    // terakhir sesi ini → pakai file yang sama (tanpa render ulang),
+    // kecuali pemanggil meminta compare atau outFile eksplisit.
+    if (sessionName && input?.compare !== true && typeof input?.outFile !== "string") {
+      const prev = state.tuiShots.get(sessionName)
+      if (prev && prev.plain === plain && prev.width !== undefined && prev.height !== undefined && fs.existsSync(prev.file)) {
+        return jsonResult({ ok: true, file: prev.file, width: prev.width, height: prev.height, cols: prev.cols ?? colsDetected, lines: lines.length, cached: true })
+      }
+    }
     const shot = await screenshotScreenText(screenText, outAbs, {
       width,
       height,
@@ -1716,7 +1766,7 @@ function buildTools(state: State) {
           output.compare_available = false
         }
       }
-      state.tuiShots.set(sessionName, { file: outAbs, plain })
+      state.tuiShots.set(sessionName, { file: outAbs, plain, width, height, cols: colsDetected })
     }
     return jsonResult(output)
   }
@@ -1822,6 +1872,9 @@ function buildTools(state: State) {
                     rows: size.rows,
                     waitMs: input?.waitMs ?? 15000,
                     waitFor: scenario.waitFor,
+                    pollMs: 50,
+                    adaptive: true,
+                    maxPollMs: 1000,
                     color: true,
                     env: Object.keys(mergedEnv).length ? mergedEnv : undefined,
                     sandbox: theme.configPatch !== undefined || input?.sandbox === true,
@@ -1850,7 +1903,7 @@ function buildTools(state: State) {
             if (scenario.keys !== undefined || scenario.mouse !== undefined) {
               const keysParsed = parseRes(
                 await tuiKeys(
-                  { session, keys: scenario.keys, mouse: scenario.mouse, waitFor: scenario.waitFor, waitMs: input?.waitMs, color: true },
+                  { session, keys: scenario.keys, mouse: scenario.mouse, waitFor: scenario.waitFor, waitMs: input?.waitMs, color: true, pollMs: 50, adaptive: true, maxPollMs: 1000 },
                   ctx,
                 ),
               )
@@ -1966,7 +2019,7 @@ function buildTools(state: State) {
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
 
     const started = parseRes(
-      await tuiCapture({ command, cols, rows, waitMs, waitFor, color: true, env: input?.env }, ctx),
+      await tuiCapture({ command, cols, rows, waitMs, waitFor, color: true, env: input?.env, pollMs: 50, adaptive: true, maxPollMs: 1000 }, ctx),
     )
     if (!started?.ok) {
       return jsonResult({
@@ -1985,7 +2038,7 @@ function buildTools(state: State) {
     try {
       if (input?.keys !== undefined || input?.mouse !== undefined) {
         const keysParsed = parseRes(
-          await tuiKeys({ session, keys: input.keys, mouse: input.mouse, waitFor, waitMs: input?.waitMs, color: true }, ctx),
+          await tuiKeys({ session, keys: input.keys, mouse: input.mouse, waitFor, waitMs: input?.waitMs, color: true, pollMs: 50, adaptive: true, maxPollMs: 1000 }, ctx),
         )
         if (!keysParsed?.ok) {
           keysError = String(keysParsed?.error ?? "keys/mouse gagal")
@@ -3708,6 +3761,9 @@ export default Plugin.define({
             cols: { type: "integer", minimum: 20, maximum: 300 },
             rows: { type: "integer", minimum: 10, maximum: 100 },
             waitMs: { type: "integer", minimum: 100, maximum: 30000, description: "Settle wait, or timeout upper bound when waitFor is given (default 15000 with waitFor, else 4000)" },
+            pollMs: { type: "integer", minimum: 10, maximum: 2000, description: "Screen polling interval (default 200)" },
+            adaptive: { type: "boolean", description: "Back polling off x2 on unchanged screens up to maxPollMs, reset on change (default false)" },
+            maxPollMs: { type: "integer", minimum: 50, maximum: 5000 },
             waitFor: { type: "string", description: "Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false" },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
@@ -3789,6 +3845,9 @@ export default Plugin.define({
             },
             waitFor: { type: "string", description: "Regex/substring expected in the plain screen after the events; wait until it appears or waitMs elapses (condition_met reports which)" },
             waitMs: { type: "integer", minimum: 0, maximum: 60000 },
+            pollMs: { type: "integer", minimum: 10, maximum: 2000, description: "Screen polling interval after events (default 200)" },
+            adaptive: { type: "boolean", description: "Back polling off on unchanged screens up to maxPollMs (default false)" },
+            maxPollMs: { type: "integer", minimum: 50, maximum: 5000 },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
           },

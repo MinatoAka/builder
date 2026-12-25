@@ -31,7 +31,18 @@ export function findTmux(): string | undefined {
  * berikutnya. Per code point lama menghitung emoji majemuk berlebih
  * dan memicu false overflow pada TUI normal.
  */
+const widthCache = new Map<string, number>()
+
 export function displayWidth(line: string): number {
+  const cached = widthCache.get(line)
+  if (cached !== undefined) return cached
+  const width = displayWidthUncached(line)
+  if (widthCache.size >= 1024) widthCache.clear()
+  widthCache.set(line, width)
+  return width
+}
+
+function displayWidthUncached(line: string): number {
   const isCombining = (cp: number): boolean =>
     (cp >= 0x0300 && cp <= 0x036f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x1f3fb && cp <= 0x1f3ff)
   const isWideBase = (cp: number): boolean =>
@@ -748,8 +759,22 @@ export async function waitForScreen(
   previous?: string,
   color = false,
   waitPattern?: string,
+  opts?: { pollMs?: number; adaptive?: boolean; maxPollMs?: number },
 ): Promise<{ screen: string; error?: string; conditionMet?: boolean }> {
   const deadline = Date.now() + waitMs
+  // Polling adaptif (opt-in): mulai rapat, mundur dua kali lipat tiap
+  // poll yang layarnya tidak berubah sampai batas atas — meniru
+  // renderer event-driven yang idle saat tidak ada perubahan, tanpa
+  // mengubah perilaku default (tetap 200ms) bagi pemanggil lama.
+  const basePoll = Number.isFinite(opts?.pollMs) ? Math.min(2000, Math.max(10, Math.round(opts!.pollMs!))) : 200
+  const rawMaxPoll = opts?.maxPollMs
+  const maxPoll = opts?.adaptive
+    ? Math.max(basePoll, Number.isFinite(rawMaxPoll) ? Math.min(5000, Math.round(rawMaxPoll as number)) : 1000)
+    : basePoll
+  let step = basePoll
+  const adaptStep = (unchanged: boolean) => {
+    step = unchanged ? Math.min(maxPoll, step * 2) : basePoll
+  }
   let patternRe: RegExp | undefined
   if (waitPattern) {
     try {
@@ -771,7 +796,9 @@ export async function waitForScreen(
     if (waitPattern) {
       if (matchesPattern(stripAnsi(screen))) return { screen, conditionMet: true }
       if (Date.now() >= deadline) return { screen, conditionMet: false }
-      await sleep(200)
+      adaptStep(screen === lastScreen)
+      lastScreen = screen
+      await sleep(step)
       continue
     }
     const changed = previous !== undefined ? screen !== previous : screen.trim().length > 0
@@ -779,9 +806,10 @@ export async function waitForScreen(
     // banner awal proses (mis. "npm notice run start") sebelum aplikasi
     // benar-benar menggambar menunya.
     if (changed && screen === lastScreen) return { screen }
+    adaptStep(screen === lastScreen)
     lastScreen = screen
     if (Date.now() >= deadline) return { screen }
-    await sleep(200)
+    await sleep(step)
   }
 }
 

@@ -569,3 +569,29 @@ polanya ke `scanSecrets` builder (implementasi ulang, bukan salinan):
 
 Suite cepat: tests 88, pass 88, fail 0 (duration_ms
 66240.552787); typecheck bersih.
+
+### v0.27.3 — optimasi TUI Studio dari referensi rendering (2026-12-26)
+
+Tiga penghalusan murah dari literatur optimasi TUI (diffing
+ratatui/Bubble Tea, polling adaptif, cache lebar), tanpa
+dependensi baru:
+
+- **Polling adaptif** di `waitForScreen` (opt-in `pollMs`/
+  `adaptive`/`maxPollMs`, default lama 200ms tetap untuk pemanggil
+  lama): interval mulai rapat lalu mundur ×2 sampai batas saat
+  layar tidak berubah — meniru renderer event-driven yang idle.
+  Studio dan matrix memakainya (50ms → maks 1s); skema tool
+  capture/keys mengekspos ketiga opsi itu.
+- **Cache lebar grapheme** di `displayWidth` (Map maks 1.024
+  entri, dibersihkan penuh saat penuh) — audit berulang atas
+  baris yang sama tidak menghitung ulang Segmenter.
+- **Cache audit & screenshot per sesi**: layar identik (hash
+  untuk audit; teks polos untuk screenshot) mengembalikan hasil/
+  file sebelumnya dengan `cached: true`, kecuali pemanggil
+  meminta `compare` atau `outFile` eksplisit.
+
+Test slow baru terhadap tmux sungguhan: waitForScreen adaptif
+menangkap pola yang muncul setelah jeda, dan audit+screenshot
+kedua atas sesi tak-berubah terbukti `cached:true` dengan hasil
+identik. Suite cepat: tests 88, pass 88, fail 0 (duration_ms
+50825.851022); typecheck bersih.
