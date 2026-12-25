@@ -595,3 +595,31 @@ menangkap pola yang muncul setelah jeda, dan audit+screenshot
 kedua atas sesi tak-berubah terbukti `cached:true` dengan hasil
 identik. Suite cepat: tests 88, pass 88, fail 0 (duration_ms
 50825.851022); typecheck bersih.
+
+### v0.28.0 — penyaringan AI slop semua studio (2026-12-26)
+
+Dari riset referensi anti-slop (katalog slop-detect-mcp/Honello,
+panduan frontend-design Anthropic, computed-style audit
+Slop-Detector), difilter slop kini menjangkau ketiga studio
+dengan adaptasi per platform — semua tetap daftar periksa
+deterministik, bukan vonis selera:
+
+- **Web — sumber**: `scanSlop` diperluas (font default AI,
+  gradient text, blob blur dekoratif, radius seragam ≥6 baris,
+  grid kartu className identik ≥3, copy generik tambahan).
+- **Web — ter-render**: kind audit baru `slop` di `audit.ts`
+  (`builder_audit_slop_rendered`, tool ke-41) — satu kali
+  evaluate CDP mengumpulkan snapshot computed-style, dinilai
+  fungsi murni `analyzeRenderedSlop` (font utama, gradient text,
+  glass, blob, radius dominan, hero terpusat, kartu saudara
+  identik, emoji ikon). Web Studio menjalankannya secara default.
+- **TUI**: `tuiSlopMetrics` atas layar capture (border-heavy,
+  emoji-heavy, gradient-heavy via statistik ANSI) +
+  `scanTuiSourceSlop` (gradien/border/emoji di sumber
+  Go/Rust/Python/TS), dilaporkan di field `slop` TUI Studio.
+- **APK**: `scanApkSlop` fase sumber atas strings/layout/sumber
+  (placeholder, copy generik, app_name generik, emoji) di APK
+  Studio; fase render tetap tidak dikarang tanpa device.
+
+Suite cepat: tests 93, pass 93, fail 0 (duration_ms
+64847.051173); typecheck bersih. Total 132 (93 cepat + 39 slow).

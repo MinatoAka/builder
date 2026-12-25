@@ -265,6 +265,30 @@ const SLOP_PATTERNS: { type: string; severity: "low" | "medium"; regex: RegExp }
     severity: "low",
     regex: /\b(seamless experience|elevate your|unlock the power|supercharge your|game-changing|revolutionize your|effortless experience)\b/i,
   },
+  // Adopsi katalog anti-slop (slop-detect-mcp, Honello, anti-slop-library,
+  // panduan frontend-design Anthropic): font default AI sebagai font
+  // utama adalah tanda konvergensi terkuat; Space Grotesk/Geist kini
+  // juga sudah jadi default berikutnya yang dikritik panduan terbaru.
+  {
+    type: "default_ai_font",
+    severity: "low",
+    regex: /(font-family|fontFamily|--font[\w-]*)\s*[:=]\s*['"]?[^'";]*\b(Inter|Roboto|Arial|Space Grotesk|Geist|system-ui)\b|next\/font\/google[^)]*\b(Inter|Space_Grotesk)\b/i,
+  },
+  {
+    type: "gradient_text",
+    severity: "medium",
+    regex: /(background-clip\s*:\s*text|-webkit-background-clip\s*:\s*text|\bbg-clip-text\b)/i,
+  },
+  {
+    type: "decorative_blur_blob",
+    severity: "low",
+    regex: /\bblur-(2xl|3xl)\b[^"']*rounded-full|rounded-full[^"']*\bblur-(2xl|3xl)\b|filter\s*:\s*blur\((?:[2-9]\d|[1-9]\d{2,})px\)/i,
+  },
+  {
+    type: "generic_ai_copy",
+    severity: "low",
+    regex: /\b(transform your|ai-powered|get started free|next-gen(?:eration)?|unleash your|seamless\b)/i,
+  },
 ]
 
 const SLOP_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".html", ".htm", ".css", ".scss"])
@@ -292,11 +316,25 @@ export function scanSlop(root: string, dirInput?: string): { issues: SlopIssue[]
     if (!lines) continue
     let glassCount = 0
     let glassFirstLine = 0
+    let radiusCount = 0
+    let radiusFirstLine = 0
+    const cardClasses = new Map<string, { count: number; line: number }>()
     lines.forEach((lineText, idx) => {
       const line = idx + 1
       if (/backdrop-filter|backdrop-blur/.test(lineText)) {
         glassCount++
         if (glassFirstLine === 0) glassFirstLine = line
+      }
+      if (/rounded-(2xl|3xl|full|\[)|border-radius\s*:\s*(1[6-9]|[2-9]\d)px/i.test(lineText)) {
+        radiusCount++
+        if (radiusFirstLine === 0) radiusFirstLine = line
+      }
+      for (const m of lineText.matchAll(/(?:className|class)\s*=\s*"([^"]{20,})"/g)) {
+        const cls = m[1].trim().replace(/\s+/g, " ")
+        if (!cls.includes("rounded")) continue
+        const cur = cardClasses.get(cls) ?? { count: 0, line }
+        cur.count++
+        cardClasses.set(cls, cur)
       }
       for (const p of SLOP_PATTERNS) {
         if (p.regex.test(lineText)) push(f.rel, line, p.type, p.severity)
@@ -304,6 +342,15 @@ export function scanSlop(root: string, dirInput?: string): { issues: SlopIssue[]
     })
     // Glassmorphism sekali-dua adalah pilihan; empat lebih adalah gaya default.
     if (glassCount >= 4) push(f.rel, glassFirstLine, "glassmorphism_heavy", "low")
+    // Radius besar di mana-mana dan grid kartu yang identik-ada-duanya
+    // adalah tanda template generik (katalog anti-slop), bukan vonis.
+    if (radiusCount >= 6) push(f.rel, radiusFirstLine, "uniform_radius", "low")
+    for (const [, v] of cardClasses) {
+      if (v.count >= 3) {
+        push(f.rel, v.line, "identical_card_grid", "low")
+        break
+      }
+    }
     if (truncated && issues.length >= 50) break
   }
   return { issues, truncated }

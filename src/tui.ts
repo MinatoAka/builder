@@ -1235,3 +1235,122 @@ export function detectTuiPreset(
     error: "tidak ada preset bahasa TUI terdeteksi (go.mod/Cargo.toml/main.py|app.py|pyproject.toml/package.json) — beri command eksplisit",
   }
 }
+
+// --- deteksi slop TUI (layar + sumber) ---------------------------------------
+// Padanan TUI dari audit_slop web: layar yang semuanya border, semua
+// gradien, dan emoji sebagai ikon adalah tanda template generik.
+// Severity rendah — daftar periksa, bukan vonis selera.
+
+export interface TuiSlopIssue {
+  type: string
+  severity: "low" | "medium"
+  message: string
+}
+
+export function tuiSlopMetrics(screenAnsi: string): {
+  issues: TuiSlopIssue[]
+  metrics: { lines: number; border_lines: number; emoji_count: number; fg_colors: number; truecolor: boolean }
+} {
+  const plain = stripAnsi(screenAnsi)
+  const lines = plain.split("\n").filter((l) => l.trim())
+  const borderLines = lines.filter((l) => /^\s*[│├└┌║]/.test(l)).length
+  const emojiCount = (plain.match(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu) ?? []).length
+  const colors = ansiColorStats(screenAnsi)
+  const issues: TuiSlopIssue[] = []
+  if (lines.length >= 5 && borderLines / lines.length >= 0.6) {
+    issues.push({ type: "border_heavy", severity: "low", message: `${borderLines}/${lines.length} baris adalah border kotak — semua diborder membuat layar terasa template; pertimbangkan hierarki tanpa kotak untuk konten utama` })
+  }
+  if (emojiCount >= 3) {
+    issues.push({ type: "emoji_heavy", severity: "low", message: `${emojiCount} emoji tampil di layar — pertimbangkan ikon bergambar yang konsisten sebagai pengganti emoji dekoratif` })
+  }
+  if (colors.truecolor && colors.fg_colors >= 16) {
+    issues.push({ type: "gradient_heavy", severity: "low", message: `${colors.fg_colors} warna truecolor berbeda dipakai layar — gradien di mana-mana adalah tanda visual AI generik; batasi pada satu aksen yang disengaja` })
+  }
+  return { issues, metrics: { lines: lines.length, border_lines: borderLines, emoji_count: emojiCount, fg_colors: colors.fg_colors, truecolor: colors.truecolor } }
+}
+
+export interface TuiSourceSlopIssue {
+  file: string
+  line: number
+  type: string
+  severity: "low" | "medium"
+  message: string
+}
+
+const TUI_SOURCE_SKIP = new Set(["node_modules", ".git", "dist", "target", "build", "__pycache__"])
+const TUI_SOURCE_EXTS = new Set([".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx"])
+
+export function scanTuiSourceSlop(rootAbs: string): { issues: TuiSourceSlopIssue[]; truncated: boolean } {
+  const issues: TuiSourceSlopIssue[] = []
+  let truncated = false
+  let scanned = 0
+  const stack: Array<{ abs: string; rel: string; depth: number }> = [{ abs: rootAbs, rel: "", depth: 0 }]
+  while (stack.length) {
+    const { abs, rel, depth } = stack.pop()!
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      const childRel = rel ? `${rel}/${e.name}` : e.name
+      const childAbs = path.join(abs, e.name)
+      if (e.isDirectory()) {
+        if (depth < 4 && !TUI_SOURCE_SKIP.has(e.name)) stack.push({ abs: childAbs, rel: childRel, depth: depth + 1 })
+        continue
+      }
+      if (!e.isFile() || !TUI_SOURCE_EXTS.has(path.extname(e.name).toLowerCase())) continue
+      if (scanned >= 200) {
+        truncated = true
+        break
+      }
+      scanned++
+      let text: string
+      try {
+        const st = fs.statSync(childAbs)
+        if (st.size > 256_000) continue
+        text = fs.readFileSync(childAbs, "utf8")
+      } catch {
+        continue
+      }
+      if (!text.trim()) continue
+      const lines = text.split("\n")
+      let gradientCount = 0
+      let gradientFirst = 0
+      let boxCount = 0
+      let boxFirst = 0
+      let emojiCount = 0
+      let emojiFirst = 0
+      lines.forEach((lineText, idx) => {
+        const ln = idx + 1
+        if (/gradient/i.test(lineText)) {
+          gradientCount++
+          if (!gradientFirst) gradientFirst = ln
+        }
+        if (/[┌┐└┘├┤┬┴┼│─]/.test(lineText)) {
+          boxCount++
+          if (!boxFirst) boxFirst = ln
+        }
+        const em = lineText.match(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu)
+        if (em) {
+          if (!emojiFirst) emojiFirst = ln
+          emojiCount += em.length
+        }
+      })
+      const push = (line: number, type: string, message: string) => {
+        if (issues.length >= 50) {
+          truncated = true
+          return
+        }
+        issues.push({ file: childRel, line, type, severity: "low", message })
+      }
+      if (gradientCount >= 3) push(gradientFirst, "gradient_heavy", `gradasi dipakai di ${gradientCount} baris file ini — pertimbangkan satu aksen gradien yang disengaja, bukan di semua heading`)
+      if (boxCount >= 5) push(boxFirst, "border_heavy", `${boxCount} baris berisi karakter border kotak — pertimbangkan hierarki tanpa kotak di mana-mana`)
+      if (emojiCount >= 3) push(emojiFirst, "emoji_heavy", `${emojiCount} emoji dalam string sumber — pertimbangkan ikon bergambar yang konsisten`)
+      if (truncated) break
+    }
+    if (truncated) break
+  }
+  return { issues, truncated }
+}

@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url"
 import * as zlib from "node:zlib"
 import plugin, { detectBuilderGroups, normalizeRoute, normalizeTheme, resolveTargetUrl } from "../src/index.ts"
 import { htmlToMarkdown } from "../src/webfetch.ts"
-import { contrastRatio, parseRgb } from "../src/audit.ts"
-import { findAndroidTool, inspectApk, parseAndroidManifest } from "../src/apk.ts"
+import { analyzeRenderedSlop, contrastRatio, parseRgb } from "../src/audit.ts"
+import { findAndroidTool, inspectApk, parseAndroidManifest, scanApkSlop } from "../src/apk.ts"
 import { scanSecrets, scanWebSecurityStatic } from "../src/security.ts"
 import { parseBunAudit, parseBunOutdated, parseGoMod, parseGoOutdated, parseNpmAudit, parseYarnAudit } from "../src/deps.ts"
 import { findConfigPort } from "../src/preview.ts"
@@ -24,7 +24,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, stripAnsi } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, stripAnsi, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -355,7 +355,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("empat puluh tool terdaftar dengan nama builder_*", async () => {
+  test("empat puluh satu tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -370,6 +370,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_audit_performance",
         "builder_audit_secrets",
         "builder_audit_slop",
+        "builder_audit_slop_rendered",
         "builder_audit_web_security",
         "builder_backtest_sweep",
         "builder_bench",
@@ -1090,6 +1091,73 @@ describe("level 4: audit_contrast (pure) + audit_performance", () => {
       server.close()
     }
   })
+
+  test("analyzeRenderedSlop murni: snapshot slop tertandai semua, snapshot bersih nol", () => {
+    const sloppy = analyzeRenderedSlop({
+      fonts: ["inter", "system-ui"],
+      gradientTextCount: 2,
+      backdropBlurCount: 5,
+      blurDecorCount: 2,
+      radiusValues: Array(20).fill(16),
+      centeredHero: true,
+      identicalSiblings: 3,
+      emojiIconCount: 4,
+    })
+    const types = sloppy.map((i) => i.type)
+    for (const t of ["default_ai_font", "gradient_text", "glassmorphism_heavy", "decorative_blur_blob", "uniform_radius", "centered_hero", "identical_card_grid", "emoji_icon"]) {
+      assert.ok(types.includes(t), `${t} hilang: ${JSON.stringify(types)}`)
+    }
+    const clean = analyzeRenderedSlop({
+      fonts: ["Fraunces", "serif"],
+      gradientTextCount: 0,
+      backdropBlurCount: 1,
+      blurDecorCount: 0,
+      radiusValues: [0, 2, 4, 6, 8, 10, 12, 14, 16, 20],
+      centeredHero: false,
+      identicalSiblings: 1,
+      emojiIconCount: 0,
+    })
+    assert.deepEqual(clean, [])
+  })
+
+  test("audit_slop_rendered: computed style fixture (atau jujur tanpa browser)", async () => {
+    const root = tempRoot()
+    const cards = Array.from({ length: 3 }, () => '<div class="card">Fitur</div>').join("")
+    const radii = Array.from({ length: 12 }, (_, i) => `<div style="border-radius:16px">x${i}</div>`).join("")
+    const html = [
+      "<!doctype html><html><head><style>",
+      "body{margin:0;font-family:Inter,system-ui,sans-serif}",
+      ".grad{background:linear-gradient(90deg,#667eea,#764ba2);-webkit-background-clip:text;color:transparent}",
+      ".card{padding:16px;border-radius:16px;box-shadow:0 4px 24px rgba(0,0,0,.2)}",
+      "</style></head><body>",
+      '<h1><span class="grad">Judul Gradien</span></h1>',
+      `<div style="display:flex;gap:16px">${cards}</div>`,
+      radii,
+      "</body></html>",
+    ].join("\n")
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => {
+      res.setHeader("content-type", "text/html")
+      res.end(html)
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const { call } = await loadPlugin(root, { autoStart: false, previewPort: port })
+      const slop = (await call("builder_audit_slop_rendered", { route: "/" })).parsed
+      if (!slop.ok) {
+        assert.match(slop.error, /browser/i)
+        return
+      }
+      const types = slop.issues.map((i: any) => i.type)
+      assert.ok(types.includes("default_ai_font"), JSON.stringify(types))
+      assert.ok(types.includes("gradient_text"), JSON.stringify(types))
+      assert.ok(types.includes("identical_card_grid"), JSON.stringify(types))
+      assert.ok(types.includes("uniform_radius"), JSON.stringify(types))
+    } finally {
+      server.close()
+    }
+  })
 })
 
 describe("level 4: audit_apk (AXML + aapt)", () => {
@@ -1524,6 +1592,42 @@ describe("screenshot pixel budget + audit_slop", () => {
     assert.ok(types.includes("placeholder_copy"), JSON.stringify(types))
     assert.ok(types.includes("glassmorphism_heavy"), JSON.stringify(types))
     assert.ok(!parsed.issues.some((i: any) => i.file === "src/clean.tsx"), JSON.stringify(parsed.issues))
+  })
+
+  test("scanSlop diperluas: font default AI, gradient text, blob blur, radius seragam, kartu identik", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "src/slop.css"),
+      [
+        "body { font-family: Inter, system-ui, sans-serif; }",
+        ".grad { background: linear-gradient(90deg, #667eea, #764ba2); -webkit-background-clip: text; }",
+        ".blob { filter: blur(60px); }",
+        "",
+      ].join("\n"),
+    )
+    const card = '<div className="rounded-2xl p-6 shadow-md bg-white custom-card">Fitur</div>'
+    fs.writeFileSync(
+      path.join(root, "src/page.tsx"),
+      [
+        card,
+        card,
+        card,
+        '<section className="rounded-2xl">Transform your workflow today. Get started free.</section>',
+        '<div className="rounded-2xl"></div>',
+        '<div className="rounded-3xl"></div>',
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "src/clean.css"), "body { font-family: Fraunces, Georgia, serif; }\n")
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_audit_slop", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    const types = parsed.issues.map((i: any) => i.type)
+    for (const t of ["default_ai_font", "gradient_text", "decorative_blur_blob", "uniform_radius", "identical_card_grid", "generic_ai_copy"]) {
+      assert.ok(types.includes(t), `${t} hilang: ${JSON.stringify(types)}`)
+    }
+    assert.ok(!parsed.issues.some((i: any) => i.file === "src/clean.css"), JSON.stringify(parsed.issues))
   })
 })
 
@@ -2039,5 +2143,71 @@ describe("detectTuiPreset (TUI Studio)", () => {
     const apk = await call("builder_apk_studio", { build: false })
     assert.equal(apk.parsed.ok, false, JSON.stringify(apk.parsed))
     assert.match(String(apk.parsed.error ?? ""), /tidak ada APK|tidak ditemukan/)
+  })
+
+  test("tuiSlopMetrics + scanTuiSourceSlop: layar/sumber border-gradien-emoji tertandai", () => {
+    const bordered = [
+      "┌────────────────┐",
+      "│ satu           │",
+      "│ dua            │",
+      "│ tiga           │",
+      "│ empat          │",
+      "└────────────────┘",
+    ].join("\n")
+    const m = tuiSlopMetrics(bordered)
+    assert.ok(m.issues.some((i) => i.type === "border_heavy"), JSON.stringify(m.issues))
+    assert.deepEqual(tuiSlopMetrics("baris biasa satu\nbaris biasa dua\n").issues, [])
+
+    const grad = "\u001b[38;2;255;0;0mMERAH\u001b[38;2;0;255;0mHIJAU\u001b[38;2;0;0;255mBIRU"
+    const manyColors = Array.from({ length: 20 }, (_, i) => `\u001b[38;2;${i * 12};${255 - i * 12};128mKATA${i}`).join(" ")
+    assert.ok(tuiSlopMetrics(manyColors + grad).issues.some((i) => i.type === "gradient_heavy"))
+
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "ui"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "ui/app.go"),
+      [
+        "package ui",
+        "var a = GradientStyle{Colors: []string{}}",
+        "var b = GradientBorder{}",
+        "var c = lipgloss.NewStyle().Foreground(gradientColor)",
+        "var l1 = \"┌────┐\"",
+        "var l2 = \"│ isi  │\"",
+        "var l3 = \"│ isi2 │\"",
+        "var l4 = \"│ isi3 │\"",
+        "var l5 = \"└────┘\"",
+        "var icons = []string{\"🚀\", \"✨\", \"🔒\"}",
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "ui/clean.py"), "print('halo dunia')\n")
+    const src = scanTuiSourceSlop(root)
+    const stypes = src.issues.map((i) => i.type)
+    assert.ok(stypes.includes("gradient_heavy") && stypes.includes("border_heavy") && stypes.includes("emoji_heavy"), JSON.stringify(src.issues))
+    assert.ok(!src.issues.some((i) => i.file.includes("clean.py")), JSON.stringify(src.issues))
+  })
+
+  test("scanApkSlop: placeholder, app_name generik, dan emoji tertandai", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "app/src/main/res/values"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "app/src/main/res/values/strings.xml"),
+      [
+        '<resources>',
+        '  <string name="app_name">My App</string>',
+        '  <string name="tagline">Lorem ipsum dolor sit amet</string>',
+        '  <string name="cta">Transform your workflow today</string>',
+        "</resources>",
+        "",
+      ].join("\n"),
+    )
+    fs.mkdirSync(path.join(root, "app/src/main/res/layout"), { recursive: true })
+    fs.writeFileSync(path.join(root, "app/src/main/res/layout/main.xml"), '<TextView android:text="🚀 ✨ 🔒" />\n')
+    const r = scanApkSlop(root)
+    const types = r.issues.map((i) => i.type)
+    assert.ok(types.includes("generic_app_name"), JSON.stringify(r.issues))
+    assert.ok(types.includes("placeholder_copy"), JSON.stringify(r.issues))
+    assert.ok(types.includes("generic_ai_copy"), JSON.stringify(r.issues))
+    assert.ok(types.includes("emoji_icon"), JSON.stringify(r.issues))
   })
 })

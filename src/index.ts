@@ -25,7 +25,7 @@ import {
   type ApkType,
 } from "./build.ts"
 import { runDomAudit, type AuditKind } from "./audit.ts"
-import { inspectApk, inspectApkSecurity } from "./apk.ts"
+import { inspectApk, inspectApkSecurity, scanApkSlop } from "./apk.ts"
 import { auditWebRemote, scanSecrets, scanSlop, scanWebSecurityStatic } from "./security.ts"
 import { auditRuntimeSecurity } from "./runtime-security.ts"
 import { auditDependencies } from "./deps.ts"
@@ -53,9 +53,11 @@ import {
   killTuiSession,
   renderTuiHtml,
   resizeTuiSession,
+  scanTuiSourceSlop,
   sendTuiKeys,
   sendTuiMouse,
   startTuiSession,
+  tuiSlopMetrics,
   stripAnsi,
   waitForScreen,
 } from "./tui.ts"
@@ -111,6 +113,7 @@ export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
     "builder_audit_performance",
     "builder_audit_secrets",
     "builder_audit_slop",
+    "builder_audit_slop_rendered",
     "builder_audit_deps",
     "builder_audit_web_security",
     "builder_ws_probe",
@@ -2090,6 +2093,8 @@ function buildTools(state: State) {
       }
 
       const keep = input?.keepSession === true
+      const slopScreen = tuiSlopMetrics(ansi)
+      const slopSource = scanTuiSourceSlop(dirAbs)
       return jsonResult({
         ok: failures === 0,
         lang,
@@ -2104,6 +2109,10 @@ function buildTools(state: State) {
         ...(screenshot ? { screenshot } : {}),
         ...(screenshotError ? { screenshot_error: screenshotError } : {}),
         ...(matrix ? { matrix } : {}),
+        slop: {
+          screen: slopScreen,
+          source: { issues: slopSource.issues.slice(0, 20), total: slopSource.issues.length, ...(slopSource.truncated ? { truncated: true } : {}) },
+        },
         ...(failures > 0 ? { failures } : {}),
       })
     } finally {
@@ -2160,7 +2169,7 @@ function buildTools(state: State) {
       else shotError = String(sh?.error ?? "screenshot gagal")
     }
 
-    const AUDIT_KEYS = ["layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop", "deps"] as const
+    const AUDIT_KEYS = ["layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop", "slop_rendered", "deps"] as const
     const requested: string[] = []
     if (Array.isArray(input?.audits) && input.audits.length) {
       for (const a of input.audits) {
@@ -2169,7 +2178,7 @@ function buildTools(state: State) {
         else errors.push(`audit tidak dikenal: ${String(a)}`)
       }
     } else {
-      requested.push("layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop")
+      requested.push("layout", "contrast", "accessibility", "performance", "web_security", "secrets", "slop", "slop_rendered")
     }
     const auditFns: Record<string, (i: any, c: any) => Promise<any>> = {
       layout: domAudit("layout"),
@@ -2179,6 +2188,7 @@ function buildTools(state: State) {
       web_security: auditWebSecurity,
       secrets: auditSecrets,
       slop: auditSlop,
+      slop_rendered: domAudit("slop"),
       deps: auditDeps,
     }
     const audits: Record<string, unknown> = {}
@@ -2273,10 +2283,12 @@ function buildTools(state: State) {
       }
     }
 
+    const slop = input?.audit !== false ? scanApkSlop(root) : undefined
     return jsonResult({
       ok: auditErrors.length === 0,
       type,
       apk: apkRel,
+      ...(slop ? { slop: { issues: slop.issues.slice(0, 20), total: slop.issues.length, ...(slop.truncated ? { truncated: true } : {}) } } : {}),
       ...(apkMb !== undefined ? { apk_mb: apkMb } : {}),
       ...(build ? { build: { ok: true, apk: build.apk } } : {}),
       ...(auditApkRes ? { audit: auditApkRes } : {}),
@@ -3069,6 +3081,7 @@ function buildTools(state: State) {
     writeFile, preview, screenshot, getErrors, setRoute, setTheme, listFiles, buildWeb, buildApk,
     checkPainter: checkPainterTool, clean: cleanTool,
     auditLayout: domAudit("layout"),
+    auditSlopRendered: domAudit("slop"),
     auditContrast: domAudit("contrast"),
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
@@ -3514,6 +3527,32 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.auditLayout,
+      })
+      editor.add({
+        name: "audit_slop_rendered",
+        description:
+          "Rendered AI-slop audit: computed-style snapshot of the preview page (fonts, gradient text, backdrop blur, decorative blur blobs, uniform border radius, centered hero, identical sibling cards, emoji icons) scored by deterministic rules. Complements builder_audit_slop (source text). Requires a running preview and a browser.",
+        input: {
+          type: "object",
+          properties: {
+            route: { type: "string", description: "In-app route to audit, e.g. /detail (default: route set by builder_set_route)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            issues: { type: "array", items: auditIssueSchema },
+            total_issues: { type: "number" },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "issues"],
+          additionalProperties: false,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.auditSlopRendered,
       })
       editor.add({
         name: "audit_contrast",
@@ -4056,7 +4095,7 @@ export default Plugin.define({
             screenshot: { type: "boolean", description: "Capture a PNG screenshot (default true)" },
             width: { type: "integer" },
             height: { type: "integer" },
-            audits: { type: "array", items: { type: "string" }, description: "Subset of layout|contrast|accessibility|performance|web_security|secrets|slop|deps" },
+            audits: { type: "array", items: { type: "string" }, description: "Subset of layout|contrast|accessibility|performance|web_security|secrets|slop|slop_rendered|deps" },
             dir: { type: "string", description: "Subdir for static audits (secrets/slop/web_security)" },
             build: { type: "boolean", description: "Also run builder_build_web at the end (default false)" },
           },

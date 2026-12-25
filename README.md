@@ -15,7 +15,7 @@
 > capture/audit/matrix tools. Heavy tool groups stay hidden until their
 > intent is detected. Full documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) berisi 40 tool untuk pekerjaan builder
+Plugin server OpenCode (V2) berisi 41 tool untuk pekerjaan builder
 UI/TUI: tulis file tervalidasi, preview dan screenshot, audit layout/
 keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
 webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
@@ -47,8 +47,8 @@ sisanya nol biaya di sesi biasa.
 | `builder_list_files` | Lihat struktur proyek sadar-gitignore (path relatif) dengan filter opsional `ext`/`pattern` (smart-case)/`type` — AI tidak nebak nama file. |
 | `builder_build_web` | Build production web (script `build`) dan laporkan direktori outputnya — bukti code bisa di-build, bukan cuma jalan di dev. |
 | `builder_build_apk` | Build APK debug/release (Flutter/Gradle terdeteksi otomatis) dan laporkan path APK-nya — log Gradle panjang dipotong jadi JSON error pendek. |
-| `builder_web_studio` | Web Studio (pilot): satu alur preview (atau URL eksplisit) → screenshot → audit terpilih (layout/contrast/accessibility/performance/web_security/secrets/slop, deps bila diminta) → build opsional, satu laporan. |
-| `builder_apk_studio` | APK Studio (pilot): build APK (default) atau pakai yang terbaru → audit statis APK + keamanan → deteksi runtime jujur via adb (deteksi saja, screenshot runtime tidak dikarang). |
+| `builder_web_studio` | Web Studio (pilot): satu alur preview (atau URL eksplisit) → screenshot → audit terpilih (layout/contrast/accessibility/performance/web_security/secrets/slop/slop_rendered, deps bila diminta) → build opsional, satu laporan. |
+| `builder_apk_studio` | APK Studio (pilot): build APK (default) atau pakai yang terbaru → audit statis APK + keamanan + scan slop sumber (strings/layout) → deteksi runtime jujur via adb (deteksi saja, screenshot runtime tidak dikarang). |
 | `builder_clean` | Bersihkan output dir web terdeteksi (`dist/` dst.), `node_modules/.vite`, dan cache preview/build lain. Source tidak disentuh. |
 | `builder_audit_layout` | Cek overflow horizontal, teks terpotong, dan elemen bertumpuk pada route (DOM via Chrome CDP). |
 | `builder_audit_contrast` | Cek kontras teks vs ambang WCAG (4.5:1 / 3:1 teks besar) → `{ok, score, issues}`. |
@@ -56,7 +56,8 @@ sisanya nol biaya di sesi biasa.
 | `builder_audit_accessibility` | Cek tap target <44px, font <12px, dan gambar tanpa `alt`. |
 | `builder_audit_apk` | Cek ukuran APK (MB), daftar permission, dan SDK min/target — via `aapt2` bila ada, fallback parser AndroidManifest bawaan. |
 | `builder_audit_secrets` | Cek API key/token/password/private key yang ter-hardcode (issue hanya `{file,line,type}`), sadar-placeholder gaya RAE (nama env var sebagai nilai, `${…}`, `LookupEnv`/`env::var`, elipsis, dan sejenisnya tidak ditandai). |
-| `builder_audit_slop` | Cek penanda visual AI-slop: gradien ungu-biru generik, glassmorphism berlebihan, emoji ikon, copy placeholder/pemasaran generik. |
+| `builder_audit_slop` | Cek penanda visual AI-slop di sumber: gradien ungu-biru generik, glassmorphism berlebihan, emoji ikon, copy placeholder/pemasaran generik, font default AI (Inter/Roboto/dkk), gradient text, blob blur dekoratif, radius seragam, grid kartu identik. |
+| `builder_audit_slop_rendered` | Audit slop atas halaman ter-render (computed styles via CDP): font utama, gradient text, backdrop-blur, blob blur, radius dominan, hero terpusat, kartu saudara identik, emoji ikon. Aturan murni atas snapshot gaya (bisa diuji tanpa browser). |
 | `builder_audit_deps` | Cek dependensi web (npm/pnpm/yarn/bun) dan Go yang usang/kena CVE. |
 | `builder_audit_web_security` | Cek pola bahaya web: `eval`, `innerHTML` tanpa sanitasi, `http://` eksternal, CSP kosong/hilang — statis, remote, dan runtime (browser headless: header aktual, flag cookie, mixed content, resource yang dimuat). |
 | `builder_ws_probe` | Probe WebSocket terbatas ke endpoint `ws://`/`wss://` (grup audit, auto-hide): satu koneksi, satu pesan awal eksplisit, durasi/frame terbatas, tanpa reconnect; payload hanya bila diminta eksplisit. |
@@ -76,7 +77,7 @@ sisanya nol biaya di sesi biasa.
 | `builder_tui_screenshot` | Screenshot PNG sesi TUI via browser headless. |
 | `builder_tui_theme_audit` | Audit tema terminal: kontras dan keamanan colorblind. |
 | `builder_tui_matrix` | Matriks TUI: banyak tema/ukuran/skenario dalam satu panggilan. |
-| `builder_tui_studio` | TUI Studio (pilot): satu alur deteksi preset bahasa umum (go/rust/python/typescript/node) atau command eksplisit → capture → audit → keys opsional → screenshot → matrix opsional, satu laporan. Lapisan tmux-nya tidak peduli bahasa. |
+| `builder_tui_studio` | TUI Studio (pilot): satu alur deteksi preset bahasa umum (go/rust/python/typescript/node) atau command eksplisit → capture → audit → keys opsional → screenshot → matrix opsional, satu laporan — termasuk metrik slop layar (border/emoji/gradien) dan scan slop sumber TUI per bahasanya. | Lapisan tmux-nya tidak peduli bahasa. |
 
 ## Struktur
 
@@ -85,7 +86,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 40 tool, hook shell + auto-hide per grup
+│   ├── index.ts               Registrasi plugin, 41 tool, hook shell + auto-hide per grup
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -108,7 +109,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       88 test cepat + builder-slow.test.ts 39 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 127: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
+├── test/builder.test.ts       93 test cepat + builder-slow.test.ts 39 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 132: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

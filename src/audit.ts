@@ -11,7 +11,7 @@ export interface AuditIssue {
   [key: string]: unknown
 }
 
-export type AuditKind = "layout" | "contrast" | "accessibility"
+export type AuditKind = "layout" | "contrast" | "accessibility" | "slop"
 
 export type AuditResult =
   | { ok: true; issues: AuditIssue[]; score?: number; total?: number; truncated?: boolean }
@@ -305,10 +305,130 @@ ${COMMON}
 })()
 `
 
+// --- audit slop ter-render ----------------------------------------------------
+// Snapshot computed-style dikumpulkan sekali di browser; aturan di bawah
+// adalah fungsi murni atas snapshot itu (bisa diunit-test tanpa browser).
+// Pola mengikuti katalog anti-slop (slop-detect-mcp, Honello, panduan
+// frontend-design Anthropic): font default AI, gradient text, glass,
+// blob blur dekoratif, radius seragam, hero terpusat, kartu identik,
+// emoji ikon. Severity rendah — daftar periksa, bukan vonis selera.
+
+export interface SlopStyleSnapshot {
+  fonts: string[]
+  gradientTextCount: number
+  backdropBlurCount: number
+  blurDecorCount: number
+  radiusValues: number[]
+  centeredHero: boolean
+  identicalSiblings: number
+  emojiIconCount: number
+}
+
+const AI_DEFAULT_FONTS = new Set(["inter", "roboto", "arial", "system-ui", "space grotesk", "geist"])
+
+export function analyzeRenderedSlop(snap: SlopStyleSnapshot): AuditIssue[] {
+  const issues: AuditIssue[] = []
+  const push = (type: string, message: string) => issues.push({ type, selector: "", message })
+  const defaultFont = (snap.fonts ?? []).find((f) => AI_DEFAULT_FONTS.has(String(f).trim().toLowerCase()))
+  if (defaultFont) {
+    push("default_ai_font", `font utama default AI "${defaultFont}" — pertimbangkan pasangan display/body yang berkarakter agar tidak terlihat generik`)
+  }
+  if ((snap.gradientTextCount ?? 0) >= 1) {
+    push("gradient_text", `${snap.gradientTextCount} elemen teks bergardien (background-clip:text) — pola hero generik AI; pertimbangkan warna solid yang disengaja`)
+  }
+  if ((snap.backdropBlurCount ?? 0) >= 4) {
+    push("glassmorphism_heavy", `${snap.backdropBlurCount} elemen dengan backdrop-blur — glassmorphism di mana-mana adalah tanda template AI`)
+  }
+  if ((snap.blurDecorCount ?? 0) >= 2) {
+    push("decorative_blur_blob", `${snap.blurDecorCount} blob blur dekoratif besar — glow latar khas template AI; pertimbangkan kedalaman dari hierarki, bukan kabur`)
+  }
+  const radii = (snap.radiusValues ?? []).filter((n) => typeof n === "number" && n > 0)
+  if (radii.length >= 10) {
+    const freq = new Map<number, number>()
+    for (const r of radii) freq.set(r, (freq.get(r) ?? 0) + 1)
+    let bestVal = 0
+    let bestCount = 0
+    for (const [v, c] of freq) {
+      if (c > bestCount) {
+        bestCount = c
+        bestVal = v
+      }
+    }
+    if (bestVal >= 12 && bestCount / radii.length >= 0.8) {
+      push("uniform_radius", `radius ${bestVal}px mendominasi ${Math.round((bestCount / radii.length) * 100)}% elemen — radius seragam di mana-mana membuat halaman terasa template`)
+    }
+  }
+  if (snap.centeredHero) {
+    push("centered_hero", "hero h1 terpusat di viewport pertama — pola landing generik; pertimbangkan komposisi asimetris yang disengaja")
+  }
+  if ((snap.identicalSiblings ?? 0) >= 3) {
+    push("identical_card_grid", `${snap.identicalSiblings} kartu saudara identik (padding/radius/shadow sama) — grid fitur generik khas template AI`)
+  }
+  if ((snap.emojiIconCount ?? 0) >= 3) {
+    push("emoji_icon", `${snap.emojiIconCount} emoji dipakai sebagai ikon — pertimbangkan ikon gambar yang konsisten`)
+  }
+  return issues
+}
+
+const SLOP_SCRIPT = `
+(() => {
+${COMMON}
+  const fonts = new Set();
+  const fontOf = (el) => {
+    if (!el) return;
+    const ff = (getComputedStyle(el).fontFamily || '').split(',')[0].trim().replace(/^["']|["']$/g, '').toLowerCase();
+    if (ff) fonts.add(ff);
+  };
+  fontOf(document.body);
+  for (const h of document.querySelectorAll('h1, h2, h3')) fontOf(h);
+  let gradientTextCount = 0;
+  let backdropBlurCount = 0;
+  let blurDecorCount = 0;
+  let emojiIconCount = 0;
+  const radiusValues = [];
+  const els = [...document.querySelectorAll('*')].filter((el) => __visible(el)).slice(0, 400);
+  for (const el of els) {
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    const clip = cs.webkitBackgroundClip || cs.backgroundClip || '';
+    if (clip === 'text' && (cs.backgroundImage || '').includes('gradient')) gradientTextCount++;
+    if ((cs.backdropFilter || '').includes('blur')) backdropBlurCount++;
+    const fm = (cs.filter || '').match(/blur\\((\\d+)px\\)/);
+    if (fm && Number(fm[1]) >= 24 && r.width >= 80 && r.height >= 80) blurDecorCount++;
+    const rad = parseFloat(cs.borderTopLeftRadius || '0');
+    if (rad > 0) radiusValues.push(Math.round(rad));
+    if (__directText(el)) {
+      const t = (el.textContent || '').trim();
+      if (t && t.length <= 6 && /[\\u{1F300}-\\u{1FAFF}\\u2600-\\u27BF]/u.test(t) && parseFloat(cs.fontSize || '16') <= 28) emojiIconCount++;
+    }
+  }
+  let centeredHero = false;
+  const h1 = document.querySelector('h1');
+  if (h1 && __visible(h1)) {
+    const cs = getComputedStyle(h1);
+    const r = h1.getBoundingClientRect();
+    if (cs.textAlign === 'center' && r.top < window.innerHeight) centeredHero = true;
+  }
+  let identicalSiblings = 0;
+  for (const parent of document.querySelectorAll('*')) {
+    if (!parent.children || parent.children.length < 3) continue;
+    const groups = new Map();
+    for (const child of parent.children) {
+      const cs = getComputedStyle(child);
+      const sig = cs.padding + '|' + cs.borderTopLeftRadius + '|' + cs.boxShadow;
+      groups.set(sig, (groups.get(sig) || 0) + 1);
+    }
+    for (const n of groups.values()) if (n > identicalSiblings) identicalSiblings = n;
+  }
+  return { fonts: [...fonts], gradientTextCount, backdropBlurCount, blurDecorCount, radiusValues: radiusValues.slice(0, 200), centeredHero, identicalSiblings, emojiIconCount };
+})()
+`
+
 const SCRIPTS: Record<AuditKind, string> = {
   layout: LAYOUT_SCRIPT,
   contrast: CONTRAST_SCRIPT,
   accessibility: ACCESSIBILITY_SCRIPT,
+  slop: SLOP_SCRIPT,
 }
 
 function isIssueArray(v: unknown): v is AuditIssue[] {
@@ -326,6 +446,26 @@ export async function runDomAudit(kind: AuditKind, opts: Omit<CdpOptions, "expre
     }
     const out: AuditResult = { ok: true, issues: v.issues.slice(0, 20), score: v.score, total: v.total }
     if (v.truncated || v.issues.length > 20) out.truncated = true
+    return out
+  }
+
+  if (kind === "slop") {
+    if (
+      !v ||
+      !Array.isArray(v.fonts) ||
+      typeof v.gradientTextCount !== "number" ||
+      typeof v.backdropBlurCount !== "number" ||
+      typeof v.blurDecorCount !== "number" ||
+      !Array.isArray(v.radiusValues) ||
+      typeof v.centeredHero !== "boolean" ||
+      typeof v.identicalSiblings !== "number" ||
+      typeof v.emojiIconCount !== "number"
+    ) {
+      return { ok: false, error: "hasil audit slop browser tidak valid (snapshot gaya tidak terbaca)" }
+    }
+    const issues = analyzeRenderedSlop(v as SlopStyleSnapshot)
+    const out: AuditResult = { ok: true, issues: issues.slice(0, 20), total: issues.length }
+    if (issues.length > 20) out.truncated = true
     return out
   }
 

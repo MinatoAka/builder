@@ -100,6 +100,93 @@ function compareVersionDesc(a: string, b: string): number {
  * Cari aapt2/aapt dengan preferensi: PATH aapt2 → build-tools SDK
  * (versi tertinggi, aapt2 dulu) → PATH aapt.
  */
+// --- slop sumber APK (fase sumber saja) --------------------------------------
+// Padanan fase-sumber dari audit slop web untuk proyek Android: copy
+// placeholder/generik di strings/layout dan emoji sebagai ikon.
+// Fase render (screenshot runtime) sengaja TIDAK dikarang di sini —
+// itu butuh device/emulator, yang deteksinya dilaporkan APK Studio.
+
+export interface ApkSlopIssue {
+  file: string
+  line: number
+  type: string
+  severity: "low" | "medium"
+  message: string
+}
+
+const APK_SLOP_SKIP = new Set(["build", ".git", "node_modules", ".gradle", ".dart_tool"])
+const APK_SLOP_PLACEHOLDER = /\b(lorem ipsum|your text here|feature one|placeholder text|coming soon|sample text)\b/i
+const APK_SLOP_GENERIC_COPY =
+  /\b(seamless experience|elevate your|unlock the power|supercharge your|game-changing|revolutionize your|effortless experience|transform your|ai-powered|get started free|next-gen(?:eration)?|unleash your)\b/i
+const APK_SLOP_APP_NAME = /<string\s+name="app_name">\s*(My App|Untitled|Sample App|Your App|Lorem[^<]*)\s*</i
+
+export function scanApkSlop(rootAbs: string): { issues: ApkSlopIssue[]; truncated: boolean } {
+  const issues: ApkSlopIssue[] = []
+  let truncated = false
+  let scanned = 0
+  const stack: Array<{ abs: string; rel: string; depth: number }> = [{ abs: rootAbs, rel: "", depth: 0 }]
+  const push = (file: string, line: number, type: string, severity: ApkSlopIssue["severity"], message: string) => {
+    if (issues.length >= 50) {
+      truncated = true
+      return
+    }
+    issues.push({ file, line, type, severity, message })
+  }
+  while (stack.length) {
+    const { abs, rel, depth } = stack.pop()!
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      const childRel = rel ? `${rel}/${e.name}` : e.name
+      const childAbs = path.join(abs, e.name)
+      if (e.isDirectory()) {
+        if (depth < 7 && !APK_SLOP_SKIP.has(e.name)) stack.push({ abs: childAbs, rel: childRel, depth: depth + 1 })
+        continue
+      }
+      if (!e.isFile()) continue
+      const lowerRel = childRel.toLowerCase()
+      const isStrings = /(^|\/)res\/values[^/]*\/strings\.xml$/.test(lowerRel)
+      const isLayout = /(^|\/)res\/layout[^/]*\/[^/]+\.xml$/.test(lowerRel)
+      const isSource = /\.(kt|java|dart)$/.test(lowerRel)
+      if (!isStrings && !isLayout && !isSource) continue
+      if (scanned >= 300) {
+        truncated = true
+        break
+      }
+      scanned++
+      let text: string
+      try {
+        const st = fs.statSync(childAbs)
+        if (st.size > 256_000) continue
+        text = fs.readFileSync(childAbs, "utf8")
+      } catch {
+        continue
+      }
+      let emojiCount = 0
+      let emojiFirst = 0
+      text.split("\n").forEach((lineText, idx) => {
+        const line = idx + 1
+        if (APK_SLOP_PLACEHOLDER.test(lineText)) push(childRel, line, "placeholder_copy", "medium", "copy placeholder di sumber APK — ganti dengan teks produk yang nyata")
+        if (APK_SLOP_GENERIC_COPY.test(lineText)) push(childRel, line, "generic_ai_copy", "low", "copy generik khas AI — tulis ulang dengan suara produk sendiri")
+        if (APK_SLOP_APP_NAME.test(lineText)) push(childRel, line, "generic_app_name", "low", "app_name masih generik bawaan template — beri nama produk yang nyata")
+        const em = lineText.match(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu)
+        if (em) {
+          if (!emojiFirst) emojiFirst = line
+          emojiCount += em.length
+        }
+      })
+      if (emojiCount >= 3) push(childRel, emojiFirst, "emoji_icon", "low", `${emojiCount} emoji dalam sumber — pertimbangkan ikon bergambar yang konsisten`)
+      if (truncated) break
+    }
+    if (truncated) break
+  }
+  return { issues, truncated }
+}
+
 export function findAndroidTool(): string | undefined {
   const pathAapt2 = findExecutable("aapt2")
   if (pathAapt2) return pathAapt2
