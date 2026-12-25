@@ -3015,6 +3015,8 @@ function buildTools(state: State) {
             truncated: r.truncated,
             attempts: r.attempts,
             redirects: r.redirects,
+            duration_ms: r.durationMs,
+            attempt_ms: r.attemptMs,
             via: "direct",
             error: `HTTP ${r.status} (fallback browser gagal: ${br.error})`,
           })
@@ -3034,6 +3036,8 @@ function buildTools(state: State) {
           truncated: fullText.length > maxBytes,
           attempts: r.attempts,
           redirects: r.redirects,
+          duration_ms: r.durationMs,
+          attempt_ms: r.attemptMs,
           via: "browser",
           ...(stillChallenged ? { error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
         })
@@ -3048,11 +3052,18 @@ function buildTools(state: State) {
         truncated: r.truncated,
         attempts: r.attempts,
         redirects: r.redirects,
+        duration_ms: r.durationMs,
+        attempt_ms: r.attemptMs,
         via: "direct",
         ...(r.status >= 400 ? { error: `HTTP ${r.status}` } : {}),
       })
     } catch (err) {
-      return jsonResult({ ok: false, error: (err as Error).message })
+      const e = err as Error & { durationMs?: number; attemptMs?: number[] }
+      return jsonResult({
+        ok: false,
+        error: e.message,
+        ...(typeof e.durationMs === "number" ? { duration_ms: e.durationMs, attempt_ms: e.attemptMs ?? [] } : {}),
+      })
     }
   }
 

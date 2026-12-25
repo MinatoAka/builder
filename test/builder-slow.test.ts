@@ -1161,11 +1161,17 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(flaky.parsed.ok, true, JSON.stringify(flaky.parsed))
       assert.equal(flaky.parsed.text, "akhirnya")
       assert.equal(flaky.parsed.attempts, 3)
+      assert.equal(typeof flaky.parsed.duration_ms, "number")
+      assert.ok(flaky.parsed.duration_ms >= 0)
+      assert.equal(flaky.parsed.attempt_ms.length, 3)
+      assert.ok(flaky.parsed.attempt_ms.every((ms: number) => ms >= 0))
+      assert.ok(flaky.parsed.attempt_ms.reduce((s: number, a: number) => s + a, 0) <= flaky.parsed.duration_ms)
 
       const redir = await call("builder_webfetch", { url: `${base}/redir` })
       assert.equal(redir.parsed.ok, true)
       assert.equal(redir.parsed.redirects, 1)
       assert.match(redir.parsed.text, /Tiba Tujuan/)
+      assert.equal(redir.parsed.attempt_ms.length, 1)
 
       await call("builder_webfetch", { url: `${base}/set` })
       const who = await call("builder_webfetch", { url: `${base}/who` })
@@ -1184,6 +1190,12 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       const cred = await call("builder_webfetch", { url: "https://user:pass@example.com/x" })
       assert.equal(cred.parsed.ok, false)
       assert.match(cred.parsed.error, /berkredensial/)
+
+      // Jalur error sesudah attempt mulai tetap membawa timing.
+      const refused = await call("builder_webfetch", { url: "http://127.0.0.1:1/", retries: 1, baseDelayMs: 10, timeoutMs: 5000 })
+      assert.equal(refused.parsed.ok, false)
+      assert.equal(typeof refused.parsed.duration_ms, "number")
+      assert.equal(refused.parsed.attempt_ms.length, 2)
 
       // POST tidak pernah jalan apalagi di-retry.
       const post = await call("builder_webfetch", { url: `${base}/target`, method: "POST" })

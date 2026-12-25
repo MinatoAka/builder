@@ -51,6 +51,10 @@ export interface WebfetchResult {
   truncated: boolean
   attempts: number
   redirects: number
+  /** total durasi fetch termasuk retry/backoff/rate-limit (ms) */
+  durationMs: number
+  /** durasi request tiap attempt saja, tanpa jeda backoff/rate-limit (ms) */
+  attemptMs: number[]
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -256,6 +260,11 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
   if (current.username || current.password) throw new Error("URL berkredensial tidak didukung")
   const totalTimeout = Math.min(120000, Math.max(1000, opts.timeoutMs ?? 30000))
   const deadline = Date.now() + totalTimeout
+  const startedAt = Date.now()
+  const attemptTimes: number[] = []
+  let attemptElapsed = 0
+  const withTiming = (err: Error): Error =>
+    Object.assign(err, { durationMs: Date.now() - startedAt, attemptMs: [...attemptTimes] })
   const maxRetries = Math.min(5, Math.max(0, Math.round(opts.retries ?? 2)))
   const baseDelay = Math.min(10000, Math.max(0, opts.baseDelayMs ?? 500))
   const maxRedirects = Math.min(10, Math.max(0, Math.round(opts.maxRedirects ?? 5)))
@@ -268,9 +277,10 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
   let lastError: Error | undefined
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (opts.signal?.aborted) throw new Error("dibatalkan")
-    if (Date.now() >= deadline) throw new Error(`timeout total ${totalTimeout}ms`)
+    if (opts.signal?.aborted) throw withTiming(new Error("dibatalkan"))
+    if (Date.now() >= deadline) throw withTiming(new Error(`timeout total ${totalTimeout}ms`))
     attempts++
+    attemptElapsed = 0
     try {
       let url = new URL(current.href)
       let redirectCount = 0
@@ -283,15 +293,20 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
         }
         const remaining = deadline - Date.now()
         const attemptTimeout = Math.min(opts.attemptTimeoutMs && opts.attemptTimeoutMs > 0 ? opts.attemptTimeoutMs : remaining, remaining)
-        const resp = await withRateLimit(state, url.origin, Math.max(0, opts.minIntervalMs ?? 0), () =>
-          rawRequestOnce(url, {
-            attemptTimeoutMs: Math.max(1, attemptTimeout),
-            maxBytes,
-            userAgent,
-            extraHeaders: headers,
-            signal: opts.signal,
-          }),
-        )
+        const resp = await withRateLimit(state, url.origin, Math.max(0, opts.minIntervalMs ?? 0), async () => {
+          const reqStartedAt = Date.now()
+          try {
+            return await rawRequestOnce(url, {
+              attemptTimeoutMs: Math.max(1, attemptTimeout),
+              maxBytes,
+              userAgent,
+              extraHeaders: headers,
+              signal: opts.signal,
+            })
+          } finally {
+            attemptElapsed += Date.now() - reqStartedAt
+          }
+        })
         // Simpan cookie dari respons untuk request berikutnya (jar sesi).
         const setCookies = resp.headers["set-cookie"]
         if (setCookies?.length) {
@@ -345,16 +360,20 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
           truncated: resp.truncated,
           attempts,
           redirects,
+          durationMs: Date.now() - startedAt,
+          attemptMs: [...attemptTimes, attemptElapsed],
         }
       }
+      attemptTimes.push(attemptElapsed)
     } catch (err) {
       lastError = err as Error
-      if (opts.signal?.aborted) throw lastError
+      attemptTimes.push(attemptElapsed)
+      if (opts.signal?.aborted) throw withTiming(lastError)
       if (attempt >= maxRetries) break
       const backoff = Math.min(10000, baseDelay * 2 ** attempt + Math.floor(Math.random() * 250))
       if (Date.now() + backoff >= deadline) break
       await sleep(backoff)
     }
   }
-  throw lastError ?? new Error("fetch gagal")
+  throw withTiming(lastError ?? new Error("fetch gagal"))
 }

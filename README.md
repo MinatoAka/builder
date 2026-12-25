@@ -68,7 +68,7 @@ sisanya nol biaya di sesi biasa.
 | `builder_test_cmd` | Jalankan test suite/typecheck sebagai argv (tanpa shell) dan laporkan ringkasan terstruktur saja: exit code, durasi, passed/failed/skipped/total, baris kegagalan terpilih — output lulus tidak dimuat utuh. Tanpa `command`, auto-deteksi go test/scripts.test/pytest atau go vet/tsc lokal. Tergate niat test. |
 | `builder_backtest_sweep` | Sweep CLI backtest atas grid config pada salinan temp (asli tak tersentuh): tabel ringkas hasil + flag overfit split-half. |
 | `builder_worktree` | Isolasi kerja paralel via git worktree: create/list/remove yang terdaftar saja. |
-| `builder_webfetch` | Fetch GET teroptimasi: retry 429/5xx, rate-limit per host, cookie jar sesi, cap byte, HTML→markdown dengan ekstraksi konten utama; tantangan Cloudflare jatuh ke browser headless. |
+| `builder_webfetch` | Fetch GET teroptimasi: retry 429/5xx, rate-limit per host, cookie jar sesi, cap byte, HTML→markdown dengan ekstraksi konten utama; tantangan Cloudflare jatuh ke browser headless; hasil menyertakan `duration_ms` total dan `attempt_ms` per attempt (tanpa jeda backoff/rate-limit). |
 | `builder_tui_capture` | Tangkap layar sesi TUI tmux (ANSI, tunggu pola, sandbox opsional) untuk mata model. |
 | `builder_tui_keys` | Kirim key/mouse SGR ke sesi TUI tmux. |
 | `builder_tui_audit` | Audit teks terminal: warna ANSI, lebar tampil, highlighting. |
@@ -109,7 +109,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       93 test cepat + builder-slow.test.ts 39 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 132: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
+├── test/builder.test.ts       93 test cepat + builder-slow.test.ts 41 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 134: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

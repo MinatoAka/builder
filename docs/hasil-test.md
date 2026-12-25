@@ -637,3 +637,22 @@ eksplisit (preset) tidak pernah terpengaruh.
 
 Suite cepat: tests 93, pass 93, fail 0 (duration_ms
 52378.850449); typecheck bersih.
+
+## v0.28.2 — hasil builder_webfetch membawa timing per-attempt
+
+- `WebfetchResult` kini membawa `durationMs` (total, termasuk
+  retry/backoff/rate-limit) dan `attemptMs` (durasi request tiap
+  attempt, jeda backoff/rate-limit tidak dihitung) — menutup celah
+  diagnostik latensi saat smoke-check endpoint tanpa perlu
+  benchmark jaringan yang noise. Di output tool menjadi
+  `duration_ms`/`attempt_ms` pada ketiga jalur (direct, fallback
+  browser gagal, via browser), dan jalur error sesudah attempt
+  mulai ikut membawanya lewat error.
+- Assertion timing ditambahkan ke test webfetch yang ada
+  (retry/redirect + jalur error connection-refused); jumlah test
+  tidak berubah. Angka slow terukur kini 41 (README sebelumnya
+  menulis 39 — dikoreksi ke angka suite persis, total 134).
+
+Suite cepat: tests 93, suites 22, pass 93, fail 0 (duration_ms
+99642.013451); suite slow (BUILDER_TEST_SLOW=1): tests 41, pass 41,
+fail 0 (duration_ms 201372.436173); typecheck bersih.
