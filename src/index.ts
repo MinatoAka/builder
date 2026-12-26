@@ -2975,25 +2975,18 @@ function buildTools(state: State) {
           `${r.headers.server ?? ""} ${r.text.slice(0, 4000)}`,
         )
       if (challenged && input?.browserFallback !== false) {
-        const browserExpr = `(async () => {
-          const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-          const start = Date.now();
-          let title = document.title || "";
-          let text = document.body ? document.body.innerText : "";
-          while (Date.now() - start < 15000) {
-            title = document.title || "";
-            text = document.body ? document.body.innerText : "";
-            const head = (title + " " + text.slice(0, 2000));
-            const isChallenged = /just a moment|checking your browser|cloudflare/i.test(title) || /challenges\\.cloudflare\\.com|cf-chl|enable javascript and cookies/i.test(head);
-            if (!isChallenged && document.readyState === "complete") break;
-            await sleep(500);
-          }
-          return {
-            title: document.title || "",
-            url: location.href,
-            html: document.documentElement ? document.documentElement.outerHTML.slice(0, 200000) : "",
-            text: text,
-          };
+        const browserExpr = `(() => ({
+          title: document.title || "",
+          url: location.href,
+          html: document.documentElement ? document.documentElement.outerHTML.slice(0, 200000) : "",
+          text: document.body ? document.body.innerText : "",
+        }))()`
+        const challengeClearedExpr = `(() => {
+          const title = document.title || "";
+          const text = document.body ? document.body.innerText : "";
+          const head = title + " " + text.slice(0, 2000);
+          const isChallenged = /just a moment|checking your browser|cloudflare/i.test(title) || /challenges\\.cloudflare\\.com|cf-chl|enable javascript and cookies/i.test(head);
+          return document.readyState === "complete" && !isChallenged;
         })()`
         const br = await runInBrowser({
           url,
@@ -3003,6 +2996,8 @@ function buildTools(state: State) {
           browserPath: options.browserPath,
           signal: ctx?.signal,
           expression: browserExpr,
+          waitForFunction: challengeClearedExpr,
+          waitForTimeoutMs: 15000,
         })
         if (!br.ok) {
           return jsonResult({

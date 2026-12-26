@@ -2,6 +2,8 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { htmlToMarkdown } from "../src/webfetch.ts"
+import { runInBrowser } from "../src/cdp.ts"
+import { findBrowser } from "../src/screenshot.ts"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -1202,6 +1204,57 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(post.parsed.ok, false)
       assert.match(post.parsed.error, /hanya GET/)
       assert.equal(await call("builder_webfetch", { url: `${base}/flaky`, method: "POST", retries: 3 }).then((r) => r.parsed.ok), false)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("runInBrowser: waitUntil networkidle + waitForSelector menunggu halaman siap", async (t) => {
+    if (!findBrowser()) return t.skip("browser tidak tersedia")
+    const { default: http } = await import("node:http")
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1")
+      if (url.pathname === "/slow") {
+        setTimeout(() => {
+          res.writeHead(200, { "content-type": "text/plain" })
+          res.end("lambat")
+        }, 900)
+        return
+      }
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end(`<html><head><title>Uji Tunggu</title></head><body><script>
+        fetch("/slow").catch(() => {});
+        setTimeout(() => { document.body.innerHTML = '<div id="done">siap</div>'; }, 700);
+      </script></body></html>`)
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const r = await runInBrowser({
+        url: `${base}/`,
+        width: 800,
+        height: 600,
+        timeoutMs: 30000,
+        expression: "document.querySelector('#done')?.textContent ?? ''",
+        waitUntil: "networkidle",
+        networkIdleMs: 200,
+        waitForSelector: "#done",
+        waitForTimeoutMs: 10000,
+      })
+      assert.equal(r.ok, true, JSON.stringify(r))
+      if (r.ok) assert.equal(r.value, "siap")
+
+      const timedOut = await runInBrowser({
+        url: `${base}/`,
+        width: 800,
+        height: 600,
+        timeoutMs: 30000,
+        expression: "1",
+        waitForSelector: "#tidak-ada",
+        waitForTimeoutMs: 800,
+      })
+      assert.equal(timedOut.ok, false, JSON.stringify(timedOut))
+      if (!timedOut.ok) assert.match(timedOut.error, /waitForSelector timeout/)
     } finally {
       server.close()
     }

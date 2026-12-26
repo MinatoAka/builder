@@ -656,3 +656,25 @@ Suite cepat: tests 93, pass 93, fail 0 (duration_ms
 Suite cepat: tests 93, suites 22, pass 93, fail 0 (duration_ms
 99642.013451); suite slow (BUILDER_TEST_SLOW=1): tests 41, pass 41,
 fail 0 (duration_ms 201372.436173); typecheck bersih.
+
+## v0.28.3 — kenyamanan gaya Puppeteer di client CDP manual (tanpa dependensi)
+
+- `runInBrowser` (src/cdp.ts) kini menerima opsi opt-in gaya
+  Puppeteer: `waitUntil: "networkidle"` (tunggu request jaringan
+  berhenti menggantung selama `networkIdleMs`, default 500),
+  `waitForFunction` (polling expression dari client sampai truthy),
+  `waitForSelector` (sugar-nya), dan `waitForTimeoutMs`. Default
+  tetap perilaku lama ("load" + satu evaluate), jadi audit dan
+  runtime-security tidak berubah; tanpa dependensi runtime baru.
+- Fallback browser di `builder_webfetch` memakai `waitForFunction`
+  client-side untuk menunggu challenge Cloudflare reda,
+  menggantikan polling manual 15 detik di dalam string expression
+  halaman.
+- Test slow baru: halaman yang elemennya muncul setelah 700 ms
+  dengan request lambat 900 ms membuktikan networkidle +
+  waitForSelector menunggu dengan benar, dan timeout waitFor
+  berstatus error yang jelas.
+
+Suite cepat: tests 93, suites 22, pass 93, fail 0 (duration_ms
+83205.903979); suite slow (BUILDER_TEST_SLOW=1): tests 42, pass 42,
+fail 0 (duration_ms 160126.437543); typecheck bersih.

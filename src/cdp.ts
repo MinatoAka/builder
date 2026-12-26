@@ -27,6 +27,19 @@ export interface CdpOptions {
    * untuk audit runtime. Default false: jalur lama tidak berubah.
    */
   collectNetwork?: boolean
+  /**
+   * Kenyamanan gaya Puppeteer (opt-in; default perilaku lama "load"):
+   * "networkidle" menunggu tidak ada request jaringan menggantung
+   * selama networkIdleMs sebelum expression utama dijalankan.
+   */
+  waitUntil?: "load" | "networkidle"
+  networkIdleMs?: number
+  /** Tunggu sampai expression ini truthy (polling dari client) sebelum expression utama. */
+  waitForFunction?: string
+  /** Sugar waitForFunction: tunggu elemen yang cocok dengan selector CSS. */
+  waitForSelector?: string
+  /** Batas tahap waitFor* (ms); default sisa timeoutMs keseluruhan. */
+  waitForTimeoutMs?: number
 }
 
 export interface CdpNetworkEntry {
@@ -329,8 +342,19 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
     await client.send("Runtime.enable", {}, remaining())
     const networkEntries: CdpNetworkEntry[] = []
     let offNetwork: (() => void) | undefined
-    if (opts.collectNetwork) {
+    const inFlight = new Set<string>()
+    if (opts.collectNetwork || opts.waitUntil === "networkidle") {
       await client.send("Network.enable", {}, remaining())
+      if (opts.waitUntil === "networkidle") {
+        client.on("Network.requestWillBeSent", (p: any) => {
+          if (typeof p?.requestId === "string") inFlight.add(p.requestId)
+        })
+        const settled = (p: any) => {
+          if (typeof p?.requestId === "string") inFlight.delete(p.requestId)
+        }
+        client.on("Network.loadingFinished", settled)
+        client.on("Network.loadingFailed", settled)
+      }
       const byId = new Map<string, CdpNetworkEntry>()
       const toEntry = (p: any): CdpNetworkEntry | undefined => {
         const req = p?.response ?? {}
@@ -376,13 +400,15 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
           timestamp: typeof p?.timestamp === "number" ? p.timestamp : Date.now() / 1000,
         }
       }
-      offNetwork = client.on("Network.responseReceived", (p: any) => {
-        const entry = toEntry(p)
-        if (!entry) return
-        const id = typeof p?.requestId === "string" ? p.requestId : ""
-        if (id) byId.set(id, entry)
-        networkEntries.push(entry)
-      })
+      if (opts.collectNetwork) {
+        offNetwork = client.on("Network.responseReceived", (p: any) => {
+          const entry = toEntry(p)
+          if (!entry) return
+          const id = typeof p?.requestId === "string" ? p.requestId : ""
+          if (id) byId.set(id, entry)
+          networkEntries.push(entry)
+        })
+      }
     }
     if (opts.colorScheme === "light" || opts.colorScheme === "dark") {
       try {
@@ -412,6 +438,50 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
     })
 
     if (opts.signal?.aborted) throw new Error("dibatalkan")
+
+    if (opts.waitUntil === "networkidle") {
+      const idleMs = Math.min(10000, Math.max(0, opts.networkIdleMs ?? 500))
+      let quietSince = inFlight.size === 0 ? Date.now() : 0
+      for (;;) {
+        if (opts.signal?.aborted || cancelSeen) throw new Error("dibatalkan")
+        if (inFlight.size === 0) {
+          if (!quietSince) quietSince = Date.now()
+          if (Date.now() - quietSince >= idleMs) break
+        } else {
+          quietSince = 0
+        }
+        if (Date.now() >= deadline) throw new Error(`networkidle timeout: ${inFlight.size} request masih menggantung`)
+        await sleep(50)
+      }
+    }
+
+    const waitStages: Array<{ kind: string; expr: string }> = []
+    if (opts.waitForSelector) {
+      waitStages.push({ kind: "waitForSelector", expr: `!!document.querySelector(${JSON.stringify(opts.waitForSelector)})` })
+    }
+    if (opts.waitForFunction) {
+      waitStages.push({ kind: "waitForFunction", expr: opts.waitForFunction })
+    }
+    for (const stage of waitStages) {
+      const stageDeadline = Math.min(
+        deadline,
+        Date.now() + Math.max(250, opts.waitForTimeoutMs ?? Math.max(250, deadline - Date.now())),
+      )
+      for (;;) {
+        if (opts.signal?.aborted || cancelSeen) throw new Error("dibatalkan")
+        let ready = false
+        try {
+          const r = await client.send("Runtime.evaluate", { expression: stage.expr, returnByValue: true }, remaining())
+          ready = !!r?.result?.value
+        } catch {
+          ready = false // konteks halaman belum siap; polling lanjut sampai batas tahap
+        }
+        if (ready) break
+        if (Date.now() >= stageDeadline) throw new Error(`${stage.kind} timeout: ${opts.url}`)
+        await sleep(100)
+      }
+    }
+
     const evaluated = await client.send(
       "Runtime.evaluate",
       { expression: opts.expression, returnByValue: true, awaitPromise: true },
