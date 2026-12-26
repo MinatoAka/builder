@@ -1969,6 +1969,61 @@ function buildTools(state: State) {
     return jsonResult({ ok: failures === 0, cells: rowsOut.length, failures, rows: rowsOut })
   }
 
+  // Gerbang slop opt-in untuk Studio: pencegahan berarti HASIL studio
+  // gagal dan langkah build opsional ditahan — tidak pernah mengubah
+  // file sumber. Perbaikan selalu berupa saran untuk diputuskan pemanggil.
+  const SLOP_SUGGESTIONS: Record<string, string> = {
+    purple_blue_gradient: "Ganti gradien ungu-biru generik dengan warna solid atau palet merek yang disengaja; gradien hanya untuk satu aksen bila benar-benar perlu",
+    emoji_icon: "Ganti emoji dekoratif dengan ikon bergambar yang konsisten dari satu library ikon",
+    emoji_heavy: "Ganti emoji dekoratif dengan ikon bergambar yang konsisten dari satu library ikon",
+    placeholder_copy: "Ganti copy placeholder dengan teks produk nyata yang spesifik",
+    generic_ai_copy: "Tulis ulang copy dengan suara produk sendiri; buang frasa marketing generik khas AI",
+    generic_app_name: "Beri app_name nama produk nyata, bukan nama template",
+    default_ai_font: "Pilih pasangan font display/body yang berkarakter, atau pakai font default semata secara sadar sebagai keputusan desain",
+    gradient_text: "Gunakan warna teks solid agar terbaca; batasi gradien teks pada judul yang benar-benar perlu aksen",
+    decorative_blur_blob: "Hapus blob blur dekoratif; bangun kedalaman lewat hierarki, spacing, dan border",
+    glassmorphism_heavy: "Batasi glassmorphism pada elemen penting saja; permukaan lain gunakan warna solid",
+    uniform_radius: "Variasikan radius menurut hierarki komponen, bukan satu radius untuk semua permukaan",
+    identical_card_grid: "Variasikan struktur kartu (penekanan, ukuran, konten) agar tidak terasa grid template identik",
+    centered_hero: "Pertimbangkan komposisi hero yang tidak selalu terpusat; gunakan asimetri yang disengaja bila cocok",
+    border_heavy: "Kurangi border kotak di konten utama; pakai spacing dan tipografi untuk hierarki",
+    gradient_heavy: "Batasi gradien pada satu aksen yang disengaja, bukan di semua heading/elemen",
+  }
+  const slopSuggestionFor = (type: string, message?: string): string =>
+    SLOP_SUGGESTIONS[type] ?? (message ? `Tindaklanjuti pesan audit: ${message}` : "Tinjau elemen ini secara manual sebelum melanjutkan")
+  const normalizeSlopIssues = (rawIssues: unknown, sourceLabel: string) => {
+    if (!Array.isArray(rawIssues)) return []
+    return rawIssues.slice(0, 20).map((raw: any) => {
+      const type = typeof raw?.type === "string" && raw.type ? raw.type : "unknown"
+      const severity = raw?.severity === "low" || raw?.severity === "medium" || raw?.severity === "high" ? raw.severity : undefined
+      return {
+        source: sourceLabel,
+        ...(typeof raw?.file === "string" ? { file: raw.file } : {}),
+        ...(typeof raw?.line === "number" ? { line: raw.line } : {}),
+        type,
+        ...(severity ? { severity } : {}),
+        ...(typeof raw?.message === "string" && raw.message ? { message: raw.message } : {}),
+        suggestion: slopSuggestionFor(type, typeof raw?.message === "string" ? raw.message : undefined),
+      }
+    })
+  }
+  const parseSlopGateOpts = (input: any) => ({
+    failOnSlop: input?.failOnSlop === true,
+    slopThreshold: input?.slopThreshold === "low" ? "low" : "medium",
+  })
+  const evaluateSlopGate = (issues: any[], opts: { failOnSlop: boolean; slopThreshold: string }) => {
+    const rank = (s?: string) => (s === "high" ? 3 : s === "low" ? 1 : 2) // severity hilang (rendered web) = medium
+    const want = opts.slopThreshold === "low" ? 1 : 2
+    const atOrAbove = issues.filter((i) => rank(i.severity) >= want)
+    return {
+      enabled: opts.failOnSlop,
+      threshold: opts.slopThreshold,
+      triggered: opts.failOnSlop && atOrAbove.length > 0,
+      counts: { considered: issues.length, at_or_above_threshold: atOrAbove.length },
+      suggestions: issues.slice(0, 20),
+    }
+  }
+
   // TUI Studio: satu alur orkestrasi di atas tool tui yang sudah ada —
   // deteksi preset bahasa (umum saja) atau command eksplisit → capture
   // → audit → keys opsional → screenshot → matrix opsional → laporan.
@@ -2020,6 +2075,7 @@ function buildTools(state: State) {
     const rows = clampInt(input?.rows, 24, 10, 100) ?? 24
     const waitMs = clampInt(input?.waitMs, 10000, 100, 30000) ?? 10000
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
+    const slopGateOpts = parseSlopGateOpts(input)
 
     const started = parseRes(
       await tuiCapture({ command, cols, rows, waitMs, waitFor, color: true, env: input?.env, pollMs: 50, adaptive: true, maxPollMs: 1000 }, ctx),
@@ -2095,6 +2151,12 @@ function buildTools(state: State) {
       const keep = input?.keepSession === true
       const slopScreen = tuiSlopMetrics(ansi)
       const slopSource = scanTuiSourceSlop(dirAbs)
+      const slopIssues = [
+        ...normalizeSlopIssues(slopScreen.issues, "screen"),
+        ...normalizeSlopIssues(slopSource.issues, "source"),
+      ]
+      const slopGate = evaluateSlopGate(slopIssues, slopGateOpts)
+      if (slopGate.triggered) failures++
       return jsonResult({
         ok: failures === 0,
         lang,
@@ -2113,6 +2175,7 @@ function buildTools(state: State) {
           screen: slopScreen,
           source: { issues: slopSource.issues.slice(0, 20), total: slopSource.issues.length, ...(slopSource.truncated ? { truncated: true } : {}) },
         },
+        ...(slopIssues.length || slopGateOpts.failOnSlop ? { slop_gate: slopGate } : {}),
         ...(failures > 0 ? { failures } : {}),
       })
     } finally {
@@ -2198,8 +2261,20 @@ function buildTools(state: State) {
       if (!r?.ok) errors.push(`${key}: ${String(r?.error ?? "audit gagal")}`)
     }
 
+    const slopGateOpts = parseSlopGateOpts(input)
+    const slopIssues = [
+      ...normalizeSlopIssues((audits.slop as any)?.issues, "slop"),
+      ...normalizeSlopIssues((audits.slop_rendered as any)?.issues, "slop_rendered"),
+    ]
+    const slopGate = evaluateSlopGate(slopIssues, slopGateOpts)
+    if (slopGate.triggered) {
+      errors.push(
+        `slop_gate: ${slopGate.counts.at_or_above_threshold} temuan slop >= ${slopGate.threshold} — build ditahan; terapkan saran perbaikan hanya setelah persetujuan`,
+      )
+    }
+
     let build: any
-    if (input?.build === true) {
+    if (input?.build === true && !slopGate.triggered) {
       build = parseRes(await buildWeb({}, ctx))
       if (!build?.ok) errors.push(`build: ${String(build?.error ?? "build gagal")}`)
     }
@@ -2212,6 +2287,7 @@ function buildTools(state: State) {
       ...(shotPath ? { screenshot: shotPath } : {}),
       ...(shotError ? { screenshot_error: shotError } : {}),
       audits,
+      ...(slopIssues.length || slopGateOpts.failOnSlop ? { slop_gate: slopGate } : {}),
       ...(build ? { build } : {}),
       errors,
     })
@@ -2233,6 +2309,28 @@ function buildTools(state: State) {
       return jsonResult({ ok: false, type: typeRaw, error: 'type harus "debug" atau "release"' })
     }
     const type = typeRaw as ApkType
+    const slopGateOpts = parseSlopGateOpts(input)
+    let precomputedSlop: ReturnType<typeof scanApkSlop> | undefined
+    if (slopGateOpts.failOnSlop) {
+      precomputedSlop = scanApkSlop(root)
+      const preGate = evaluateSlopGate(normalizeSlopIssues(precomputedSlop.issues, "apk_source"), slopGateOpts)
+      if (preGate.triggered) {
+        return jsonResult({
+          ok: false,
+          type,
+          stage: "slop_gate",
+          slop: {
+            issues: precomputedSlop.issues.slice(0, 20),
+            total: precomputedSlop.issues.length,
+            ...(precomputedSlop.truncated ? { truncated: true } : {}),
+          },
+          slop_gate: preGate,
+          errors: [
+            `slop_gate: ${preGate.counts.at_or_above_threshold} temuan slop >= ${preGate.threshold} — build ditahan; terapkan saran perbaikan hanya setelah persetujuan`,
+          ],
+        })
+      }
+    }
     let apkRel: string | undefined
     let build: any
     if (input?.build !== false) {
@@ -2283,12 +2381,15 @@ function buildTools(state: State) {
       }
     }
 
-    const slop = input?.audit !== false ? scanApkSlop(root) : undefined
+    const slop = precomputedSlop ?? (input?.audit !== false ? scanApkSlop(root) : undefined)
+    const apkSlopIssues = slop ? normalizeSlopIssues(slop.issues, "apk_source") : []
+    const apkSlopGate = slop ? evaluateSlopGate(apkSlopIssues, slopGateOpts) : undefined
     return jsonResult({
       ok: auditErrors.length === 0,
       type,
       apk: apkRel,
       ...(slop ? { slop: { issues: slop.issues.slice(0, 20), total: slop.issues.length, ...(slop.truncated ? { truncated: true } : {}) } } : {}),
+      ...(apkSlopGate && (apkSlopIssues.length || slopGateOpts.failOnSlop) ? { slop_gate: apkSlopGate } : {}),
       ...(apkMb !== undefined ? { apk_mb: apkMb } : {}),
       ...(build ? { build: { ok: true, apk: build.apk } } : {}),
       ...(auditApkRes ? { audit: auditApkRes } : {}),
@@ -4090,7 +4191,7 @@ export default Plugin.define({
       editor.add({
         name: "web_studio",
         description:
-          "Web Studio (pilot): one-shot orchestration over the existing preview/screenshot/audit/build tools — ensure preview (or use an explicit url), screenshot, run selected audits (layout/contrast/accessibility/performance/web_security/secrets/slop, deps on request), optional web build. Audit errors are reported per audit; findings are the report content, not studio failures.",
+          "Web Studio (pilot): one-shot orchestration over the existing preview/screenshot/audit/build tools — ensure preview (or use an explicit url), screenshot, run selected audits (layout/contrast/accessibility/performance/web_security/secrets/slop, deps on request), optional web build. Audit errors are reported per audit; findings are the report content, not studio failures — unless failOnSlop is set, which withholds the optional build and reports fix suggestions (no auto-fixes).",
         input: {
           type: "object",
           properties: {
@@ -4104,6 +4205,8 @@ export default Plugin.define({
             audits: { type: "array", items: { type: "string" }, description: "Subset of layout|contrast|accessibility|performance|web_security|secrets|slop|slop_rendered|deps" },
             dir: { type: "string", description: "Subdir for static audits (secrets/slop/web_security)" },
             build: { type: "boolean", description: "Also run builder_build_web at the end (default false)" },
+            failOnSlop: { type: "boolean", description: "Treat slop findings at/above slopThreshold as studio failure and withhold the optional build (default false)" },
+            slopThreshold: { type: "string", description: "low | medium (default medium; low also gates low-severity findings)" },
           },
           additionalProperties: false,
         },
@@ -4128,13 +4231,15 @@ export default Plugin.define({
       editor.add({
         name: "apk_studio",
         description:
-          "APK Studio (pilot): build APK (default) or reuse the latest found, static audit (manifest/permissions/size) + APK security audit, and an honest runtime detection (adb/device presence only — no fabricated runtime screenshots).",
+          "APK Studio (pilot): build APK (default) or reuse the latest found, static audit (manifest/permissions/size) + APK security audit, and an honest runtime detection (adb/device presence only — no fabricated runtime screenshots). failOnSlop scans the source before building and withholds the build when triggered, with fix suggestions only.",
         input: {
           type: "object",
           properties: {
             type: { type: "string", description: "debug | release (default debug)" },
             build: { type: "boolean", description: "Build first (default true); false reuses the latest APK in build output" },
             audit: { type: "boolean", description: "Run audit_apk + audit_apk_security (default true)" },
+            failOnSlop: { type: "boolean", description: "Scan source slop before building; withhold the build when findings reach slopThreshold (default false)" },
+            slopThreshold: { type: "string", description: "low | medium (default medium; low also gates low-severity findings)" },
           },
           additionalProperties: false,
         },
@@ -4160,7 +4265,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_studio",
         description:
-          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI).",
+          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.",
         input: {
           type: "object",
           properties: {
@@ -4180,6 +4285,8 @@ export default Plugin.define({
             themes: { type: "array", items: { type: "object", additionalProperties: true } },
             goldenDir: { type: "string" },
             keepSession: { type: "boolean", description: "Keep the tmux session alive after the report (default false)" },
+            failOnSlop: { type: "boolean", description: "Mark the report failed when slop findings reach slopThreshold; suggestions only, no auto-fixes (default false)" },
+            slopThreshold: { type: "string", description: "low | medium (default medium; TUI slop findings are low, so set low to gate them)" },
           },
           additionalProperties: false,
         },

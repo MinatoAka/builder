@@ -2147,6 +2147,28 @@ describe("detectTuiPreset (TUI Studio)", () => {
     assert.match(String(apk.parsed.error ?? ""), /tidak ada APK|tidak ditemukan/)
   })
 
+  test("builder_apk_studio failOnSlop: gerbang menahan build, saran tanpa eksekusi", async () => {
+    const root = tempRoot()
+    const stringsDir = path.join(root, "app", "src", "main", "res", "values")
+    fs.mkdirSync(stringsDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(stringsDir, "strings.xml"),
+      `<resources>\n    <string name="app_name">My App</string>\n    <string name="tagline">Lorem ipsum dolor sit amet</string>\n</resources>\n`,
+    )
+    const { call } = await loadPlugin(root)
+    const gated = await call("builder_apk_studio", { failOnSlop: true })
+    assert.equal(gated.parsed.ok, false, JSON.stringify(gated.parsed))
+    assert.equal(gated.parsed.stage, "slop_gate")
+    assert.equal(gated.parsed.slop_gate.triggered, true)
+    assert.ok(gated.parsed.slop_gate.suggestions.some((s: any) => s.type === "placeholder_copy" && typeof s.suggestion === "string" && s.suggestion.length > 0))
+    assert.equal(gated.parsed.apk, undefined)
+
+    const ungated = await call("builder_apk_studio", { build: false })
+    assert.equal(ungated.parsed.ok, false, JSON.stringify(ungated.parsed))
+    assert.match(String(ungated.parsed.error ?? ""), /tidak ada APK|tidak ditemukan/)
+    assert.notEqual(ungated.parsed.stage, "slop_gate")
+  })
+
   test("tuiSlopMetrics + scanTuiSourceSlop: layar/sumber border-gradien-emoji tertandai", () => {
     const bordered = [
       "┌────────────────┐",

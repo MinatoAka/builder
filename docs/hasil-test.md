@@ -678,3 +678,20 @@ fail 0 (duration_ms 201372.436173); typecheck bersih.
 Suite cepat: tests 93, suites 22, pass 93, fail 0 (duration_ms
 83205.903979); suite slow (BUILDER_TEST_SLOW=1): tests 42, pass 42,
 fail 0 (duration_ms 160126.437543); typecheck bersih.
+
+## v0.29.0 — gerbang slop opt-in di ketiga Studio + saran perbaikan
+
+- `failOnSlop` (+ `slopThreshold` low|medium, default medium) pada
+  `builder_web_studio`, `builder_tui_studio`, dan `builder_apk_studio`:
+  bila temuan slop mencapai ambang, hasil studio gagal; Web Studio
+  menahan build opsional dan APK Studio memindai sumber SEBELUM
+  build sehingga build benar-benar tidak terjadi. Tanpa flag itu,
+  perilaku lama persis dipertahankan (temuan = isi laporan).
+- Setiap temuan slop kini disertai `suggestion` perbaikan per tipe
+  isu dalam `slop_gate` — murni usulan, tidak ada file yang diubah
+  otomatis; keputusan menerapkan perbaikan tetap di pemanggil.
+- Test baru: gerbang APK (fast, berhenti sebelum build), gerbang
+  Web (slow, build ditahan + ungated tetap ok), gerbang TUI
+  (slow, laporan gagal + file sumber tidak berubah).
+
+Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 70755.262057); suite slow (BUILDER_TEST_SLOW=1): tests 44, pass 44, fail 0 (duration_ms 109591.630687); typecheck bersih.

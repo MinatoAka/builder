@@ -921,6 +921,38 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("builder_tui_studio failOnSlop: laporan gagal dengan saran, tanpa mengubah file", async () => {
+    const root = tempRoot()
+    const source = [
+      "import time",
+      "print('┌────────────────┐')",
+      "print('│ satu 🚀🚀🚀 │')",
+      "print('│ dua            │')",
+      "print('│ tiga           │')",
+      "print('└────────────────┘')",
+      "time.sleep(30)",
+      "",
+    ].join("\n")
+    fs.writeFileSync(path.join(root, "main.py"), source)
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed } = await call("builder_tui_studio", {
+        waitFor: "satu",
+        waitMs: 15000,
+        screenshot: false,
+        failOnSlop: true,
+        slopThreshold: "low",
+      })
+      if (!parsed.ok && /tmux|sesi TUI tidak dikenal/.test(String(parsed.error ?? ""))) return
+      assert.equal(parsed.ok, false, JSON.stringify(parsed))
+      assert.equal(parsed.slop_gate.triggered, true)
+      assert.ok(parsed.slop_gate.suggestions.some((s: any) => s.type === "border_heavy" || s.type === "emoji_heavy"), JSON.stringify(parsed.slop_gate))
+      assert.equal(fs.readFileSync(path.join(root, "main.py"), "utf8"), source)
+    } finally {
+      cleanup()
+    }
+  })
+
   test("builder_web_studio: url eksplisit + audit statis terpilih dalam satu laporan", async () => {
     const { default: http } = await import("node:http")
     const root = tempRoot()
@@ -942,6 +974,37 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(parsed.url, `http://127.0.0.1:${port}/`)
       assert.equal(parsed.audits.secrets.ok, true)
       assert.equal(parsed.audits.slop.ok, true)
+    } finally {
+      cleanup()
+      server.close()
+    }
+  })
+
+  test("builder_web_studio failOnSlop: build ditahan dan saran perbaikan disertakan", async () => {
+    const { default: http } = await import("node:http")
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "src", "style.css"), ".hero{background:linear-gradient(135deg,#667eea,#764ba2)}\n")
+    fs.writeFileSync(path.join(root, "index.html"), "<!doctype html><html lang=\"id\"><head><title>Studio</title></head><body><h1>Lorem ipsum</h1></body></html>\n")
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end("<!doctype html><html><body><h1>halo</h1></body></html>")
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const port = (server.address() as any).port as number
+      const url = `http://127.0.0.1:${port}/`
+      const gated = await call("builder_web_studio", { url, screenshot: false, audits: ["slop"], build: true, failOnSlop: true })
+      assert.equal(gated.parsed.ok, false, JSON.stringify(gated.parsed))
+      assert.equal(gated.parsed.build, undefined)
+      assert.equal(gated.parsed.slop_gate.triggered, true)
+      assert.ok(gated.parsed.slop_gate.suggestions.some((s: any) => s.type === "purple_blue_gradient" && typeof s.suggestion === "string" && s.suggestion.length > 0), JSON.stringify(gated.parsed.slop_gate))
+      assert.ok((gated.parsed.errors ?? []).some((e: any) => String(e).includes("slop_gate")), JSON.stringify(gated.parsed.errors))
+
+      const open = await call("builder_web_studio", { url, screenshot: false, audits: ["slop"] })
+      assert.equal(open.parsed.ok, true, JSON.stringify(open.parsed))
+      assert.equal(open.parsed.slop_gate?.triggered, false)
     } finally {
       cleanup()
       server.close()
