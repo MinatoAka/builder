@@ -842,7 +842,9 @@ diubah otomatis.
   audit statis + keamanan APK, lalu deteksi runtime via adb (hanya deteksi
   keberadaan device — capture runtime tidak dikarang bila tidak ada).
   `failOnSlop` memindai sumber sebelum build dan menahan build bila
-  terpicu, dengan saran perbaikan per temuan.
+  terpicu, dengan saran perbaikan per temuan. APK hasil build CI dapat diunduh
+  ke `build/` dengan `deployer_ci_download_artifact`, lalu Studio
+  dijalankan dengan `build: false`.
 - **`builder_backtest_sweep`** `{symbols, grid?, feeScenarios?, binary?, configPath?, splitHalf?, timeoutMs?, outFile?}` →
   `{ok, rows, errors, out_file?}` — sweep parameter backtest dalam
   satu panggilan: grid override config (path bertitik di JSON
