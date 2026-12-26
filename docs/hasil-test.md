@@ -714,3 +714,19 @@ Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 70755.262057); su
   handoff. Test fallback sukses dan retry webfetch tetap hijau.
 
 Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 72956.177211); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 162395.654729); typecheck bersih.
+
+## v0.31.0 — probe path sensitif loopback di audit runtime web
+
+- `builder_audit_web_security` mode runtime kini memprobe path
+  sensitif yang terkenal hanya pada origin loopback/preview sendiri
+  (`/.git/HEAD`, `/.git/config`, `/.env`, `/.env.local`,
+  `/actuator/env`): yang terlayani dengan isi khasnya menjadi
+  `exposed_vcs`/`exposed_env_file`/`exposed_debug_endpoint`
+  severity high lengkap dengan peringatan + saran perbaikan.
+  Origin jauh tidak pernah diprobe; tidak ada perbaikan yang
+  dieksekusi otomatis.
+- Test baru (fast): server lokal yang menyajikan .git/HEAD dan .env
+  terdeteksi dengan saran di tiap temuan; origin example.com
+  dilewati tanpa probe.
+
+Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47573.092951); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 126845.469587); typecheck bersih.

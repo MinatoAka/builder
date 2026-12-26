@@ -649,7 +649,12 @@ Dua mode yang bisa digabung:
   `inline_event_handler`, `embedded_frame`). Hasilnya ditempel di
   field `runtime` balasan; localhost dikecualikan dari tuntutan
   header HTTPS, dan tanpa browser jalur statis/remote tetap jalan
-  (runtime ditandai `skipped`).
+  (runtime ditandai `skipped`). Deteksi dini pintu masuk: origin
+  loopback saja diprobe untuk path sensitif yang terlayani dari
+  webroot (`/.git/HEAD`, `/.git/config`, `/.env`, `/.env.local`,
+  `/actuator/env`) — yang cocok dengan isi khasnya menjadi
+  `exposed_vcs`/`exposed_env_file`/`exposed_debug_endpoint` lengkap
+  dengan saran perbaikan; origin jauh tidak pernah diprobe.
   Audit keamanan **runtime APK/TUI tidak ada** — tidak ada perangkat
   atau emulator di mesin pengembangan untuk membuktikannya, jadi
   permukaan itu tidak diklaim.

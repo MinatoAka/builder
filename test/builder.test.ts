@@ -1947,6 +1947,37 @@ describe("level 5: audit_web_security", () => {
       server.close()
     }
   })
+
+  test("probeExposedPaths: .git/.env lokal terdeteksi dengan saran, origin jauh dilewati", async () => {
+    const { probeExposedPaths } = await import("../src/runtime-security.ts")
+    const { default: http } = await import("node:http")
+    const server = http.createServer((req, res) => {
+      if (req.url === "/.git/HEAD") {
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end("ref: refs/heads/main\n")
+        return
+      }
+      if (req.url === "/.env") {
+        res.writeHead(200, { "content-type": "text/plain" })
+        res.end("DATABASE_URL=postgres://x\nAPI_SECRET=abc\n")
+        return
+      }
+      res.writeHead(404)
+      res.end("tidak ada")
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      const issues = await probeExposedPaths(`http://127.0.0.1:${port}`)
+      const types = issues.map((i) => i.type)
+      assert.ok(types.includes("exposed_vcs"), JSON.stringify(issues))
+      assert.ok(types.includes("exposed_env_file"), JSON.stringify(issues))
+      assert.ok(issues.every((i) => /saran/i.test(i.message)), JSON.stringify(issues))
+      assert.deepEqual(await probeExposedPaths("https://example.com"), [])
+    } finally {
+      server.close()
+    }
+  })
 })
 
 

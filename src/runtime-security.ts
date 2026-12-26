@@ -1,4 +1,5 @@
 import { runInBrowser, type CdpNetworkEntry } from "./cdp.ts"
+import { fetchWithTimeout } from "./http.ts"
 
 // Audit keamanan runtime: aplikasi web yang SEDANG HIDUP di browser
 // headless diperiksa perilakunya — header respons aktual, cookie yang
@@ -174,6 +175,73 @@ const RUNTIME_DOM_SCRIPT = `
 })()
 `
 
+const SENSITIVE_PATH_PROBES: Array<{ path: string; type: string; severity: "high" | "medium"; message: string; test: (body: string) => boolean }> = [
+  {
+    path: "/.git/HEAD",
+    type: "exposed_vcs",
+    severity: "high",
+    message: "HEAD git terekspos di webroot — seluruh riwayat repo bisa diunduh penyerang. Saran: blokir path titik di server dan jangan layani .git dari webroot",
+    test: (b) => /^ref:\s*refs\//.test(b),
+  },
+  {
+    path: "/.git/config",
+    type: "exposed_vcs",
+    severity: "high",
+    message: "config git terekspos di webroot — remote/URL internal bocor. Saran: blokir path titik di server dan jangan layani .git dari webroot",
+    test: (b) => /^\[remote\b/m.test(b) || /^\[core\]/m.test(b),
+  },
+  {
+    path: "/.env",
+    type: "exposed_env_file",
+    severity: "high",
+    message: "file .env terbaca dari web — kredensial aplikasi bocor. Saran: pindahkan .env di luar webroot, tambahkan ke deny rules server, dan rotasi secret yang sempat terekspos",
+    test: (b) => /^\s*[\w.-]+\s*=\s*\S+/m.test(b),
+  },
+  {
+    path: "/.env.local",
+    type: "exposed_env_file",
+    severity: "high",
+    message: "file .env.local terbaca dari web — kredensial aplikasi bocor. Saran: pindahkan file env di luar webroot, tambahkan ke deny rules server, dan rotasi secret yang sempat terekspos",
+    test: (b) => /^\s*[\w.-]+\s*=\s*\S+/m.test(b),
+  },
+  {
+    path: "/actuator/env",
+    type: "exposed_debug_endpoint",
+    severity: "high",
+    message: "endpoint actuator/env terbuka — properti aplikasi (termasuk secret) terekspos. Saran: batasi endpoint manajemen ke loopback/network internal dan nonaktifkan env endpoint di production",
+    test: (b) => /propertySources|activeProfiles/.test(b),
+  },
+]
+
+/**
+ * Deteksi dini path sensitif yang terbuka dari webroot. Hanya origin
+ * loopback yang boleh diprobe — origin jauh tidak pernah disentuh.
+ * Setiap temuan membawa peringatan + saran perbaikan; tidak ada
+ * perbaikan yang dieksekusi otomatis.
+ */
+export async function probeExposedPaths(origin: string, signal?: AbortSignal): Promise<RuntimeSecurityIssue[]> {
+  let host = ""
+  try {
+    host = new URL(origin).hostname
+  } catch {
+    return []
+  }
+  if (!isLocalHost(host)) return []
+  const issues: RuntimeSecurityIssue[] = []
+  for (const probe of SENSITIVE_PATH_PROBES) {
+    if (signal?.aborted) break
+    try {
+      const res = await fetchWithTimeout(origin + probe.path, 3000, { signal })
+      if (!res.ok) continue
+      const body = (await res.text()).slice(0, 8192)
+      if (probe.test(body)) {
+        issues.push({ type: probe.type, severity: probe.severity, url: origin + probe.path, message: probe.message })
+      }
+    } catch {}
+  }
+  return issues
+}
+
 export async function auditRuntimeSecurity(opts: {
   url: string
   width: number
@@ -234,6 +302,11 @@ export async function auditRuntimeSecurity(opts: {
   }
   for (const src of (dom.frameSrc ?? []).slice(0, 20)) {
     push({ type: "embedded_frame", severity: "low", url: src, message: "iframe tertanam dimuat runtime" })
+  }
+
+  const origin = originOf(opts.url)
+  if (origin) {
+    for (const issue of await probeExposedPaths(origin, opts.signal)) push(issue)
   }
 
   return {
