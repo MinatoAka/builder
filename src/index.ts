@@ -3089,6 +3089,12 @@ function buildTools(state: State) {
           const isChallenged = /just a moment|checking your browser|cloudflare/i.test(title) || /challenges\\.cloudflare\\.com|cf-chl|enable javascript and cookies/i.test(head);
           return document.readyState === "complete" && !isChallenged;
         })()`
+        const challengeHandoff = {
+          state: "waiting_on_user",
+          reason: "cloudflare_challenge",
+          message: "Selesaikan challenge di browser, lalu panggil ulang builder_webfetch untuk URL yang sama",
+          resume: { tool: "builder_webfetch", url },
+        }
         const br = await runInBrowser({
           url,
           width: 1280,
@@ -3114,6 +3120,7 @@ function buildTools(state: State) {
             duration_ms: r.durationMs,
             attempt_ms: r.attemptMs,
             via: "direct",
+            ...(/waitForFunction timeout/.test(br.error) ? { handoff: challengeHandoff } : {}),
             error: `HTTP ${r.status} (fallback browser gagal: ${br.error})`,
           })
         }
@@ -3135,7 +3142,7 @@ function buildTools(state: State) {
           duration_ms: r.durationMs,
           attempt_ms: r.attemptMs,
           via: "browser",
-          ...(stillChallenged ? { error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
+          ...(stillChallenged ? { handoff: challengeHandoff, error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
         })
       }
       return jsonResult({
@@ -4571,7 +4578,7 @@ export default Plugin.define({
       editor.add({
         name: "webfetch",
         description:
-          "GET-only URL fetch optimized for model context: retries+backoff (network/429/502/503/504), total/per-attempt timeouts, per-host rate limit, cookie jar, bounded redirects, byte cap. Cloudflare challenge: one headless-Chromium retry (browserFallback:false disables). Returns status, final URL, headers, text (markdown|text|html) + via:direct|browser. URL credentials rejected; no JS executed (scripts stripped).",
+          "GET-only URL fetch optimized for model context: retries+backoff (network/429/502/503/504), total/per-attempt timeouts, per-host rate limit, cookie jar, bounded redirects, byte cap. Cloudflare challenge: one headless-Chromium retry (browserFallback:false disables). Returns status, final URL, headers, text (markdown|text|html) + via:direct|browser. URL credentials rejected; no JS executed (scripts stripped); uncleared Cloudflare challenges return a structured handoff (waiting_on_user) for manual completion and retry.",
         input: {
           type: "object",
           properties: {

@@ -9,7 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import plugin from "../src/index.ts"
 import { aggregateBenchmarks, parseBenchmarkOutput, summarizeTimes } from "../src/build.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, killTuiSession, renderTuiHtml, startTuiSession, stripAnsi, waitForScreen } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, displayWidth, gradientGoSnippet, gradientText, killTuiSession, renderTuiHtml, startTuiSession, stripAnsi, waitForScreen } from "../src/tui.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "builder-test-"))
@@ -1323,6 +1323,30 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("sesi TUI yang disimpan kedaluwarsa oleh idle TTL", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.py"), "import time\nprint('TTL READY', flush=True)\ntime.sleep(60)\n")
+    const prevTtl = process.env.BUILDER_TUI_IDLE_TTL_MS
+    process.env.BUILDER_TUI_IDLE_TTL_MS = "300"
+    const started = await startTuiSession({ root, command: ["python3", "main.py"], cols: 80, rows: 24 })
+    if (!started.ok) {
+      if (prevTtl === undefined) delete process.env.BUILDER_TUI_IDLE_TTL_MS
+      else process.env.BUILDER_TUI_IDLE_TTL_MS = prevTtl
+      return
+    }
+    try {
+      const first = await captureTuiSession(started.session, root, undefined, true)
+      assert.equal(first.ok, true, JSON.stringify(first))
+      await new Promise((r) => setTimeout(r, 700))
+      const second = await captureTuiSession(started.session, root, undefined, true)
+      assert.equal(second.ok, false, JSON.stringify(second))
+    } finally {
+      if (prevTtl === undefined) delete process.env.BUILDER_TUI_IDLE_TTL_MS
+      else process.env.BUILDER_TUI_IDLE_TTL_MS = prevTtl
+      await killTuiSession(started.session, root)
+    }
+  })
+
   test("builder_webfetch: challenge Cloudflare jatuh ke fallback browser headless", async () => {
     const { default: http } = await import("node:http")
     const server = http.createServer((req, res) => {
@@ -1343,6 +1367,26 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(parsed.ok, true, JSON.stringify(parsed))
       assert.equal(parsed.via, "browser")
       assert.match(parsed.text, /Konten Asli Lolos/)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("builder_webfetch: challenge yang tak reda menghasilkan handoff waiting_on_user", async () => {
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => {
+      res.writeHead(403, { "content-type": "text/html", server: "cloudflare" })
+      res.end("<html><head><title>Just a moment...</title></head><body>challenges.cloudflare.com — enable javascript and cookies</body></html>")
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    try {
+      const { call } = await loadPlugin(tempRoot())
+      const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
+      if (parsed.via === "direct" && /browser/i.test(String(parsed.error ?? "")) && !parsed.handoff) return // tanpa browser lokal
+      assert.equal(parsed.ok, false, JSON.stringify(parsed))
+      assert.equal(parsed.handoff?.state, "waiting_on_user")
+      assert.equal(parsed.handoff?.reason, "cloudflare_challenge")
+      assert.equal(parsed.handoff?.resume?.tool, "builder_webfetch")
     } finally {
       server.close()
     }

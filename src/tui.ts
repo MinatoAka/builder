@@ -688,6 +688,53 @@ async function tmux(args: string[], cwd: string, signal?: AbortSignal) {
   return runCommand({ root: cwd, program: binary, args, timeoutMs: 30000, signal, maxOutputChars: 1_000_000 })
 }
 
+// Idle TTL sesi TUI yang disimpan: sesi yang dibuat lewat startTuiSession
+// dicatat masa hidupnya dan diperpanjang oleh aktivitas (capture/keys/
+// mouse/resize). Sweep oportunistik di awal operasi TUI membunuh sesi
+// yang lewat TTL agar sesi yatim tidak menumpuk di server yang lama
+// hidup. BUILDER_TUI_IDLE_TTL_MS: milidetik (0 = nonaktif, default 30 mnt).
+const tuiSessionRegistry = new Map<string, { expiresAt: number; root: string }>()
+let tuiSweepTimer: ReturnType<typeof setTimeout> | undefined
+
+function tuiIdleTtlMs(): number {
+  const raw = Number(process.env.BUILDER_TUI_IDLE_TTL_MS)
+  if (Number.isFinite(raw) && raw >= 0) return Math.min(24 * 60 * 60 * 1000, Math.round(raw))
+  return 30 * 60 * 1000
+}
+
+function scheduleTuiSweep(): void {
+  if (tuiSweepTimer) return
+  tuiSweepTimer = setTimeout(() => {
+    tuiSweepTimer = undefined
+    void sweepExpiredTuiSessions()
+  }, 30000)
+  ;(tuiSweepTimer as any)?.unref?.()
+}
+
+function touchTuiSession(session: string, root: string): void {
+  const ttl = tuiIdleTtlMs()
+  if (ttl <= 0) {
+    tuiSessionRegistry.delete(session)
+    return
+  }
+  tuiSessionRegistry.set(session, { expiresAt: Date.now() + ttl, root })
+  scheduleTuiSweep()
+}
+
+/** Bunuh sesi yang masa hidupnya habis; kembalikan jumlah yang dibunuh. */
+export async function sweepExpiredTuiSessions(): Promise<number> {
+  const now = Date.now()
+  let killed = 0
+  for (const [session, entry] of [...tuiSessionRegistry.entries()]) {
+    if (entry.expiresAt > now) continue
+    tuiSessionRegistry.delete(session)
+    await killTuiSession(session, entry.root)
+    killed++
+  }
+  if (tuiSessionRegistry.size) scheduleTuiSweep()
+  return killed
+}
+
 export async function startTuiSession(opts: {
   root: string
   command: string[]
@@ -696,6 +743,7 @@ export async function startTuiSession(opts: {
   env?: Record<string, string>
   signal?: AbortSignal
 }): Promise<{ ok: true; session: string } | { ok: false; error: string }> {
+  await sweepExpiredTuiSessions()
   if (!findTmux()) {
     return { ok: false, error: "tmux tidak ditemukan di PATH — install tmux dulu (di Termux: pkg install tmux; di Debian/Ubuntu: apt install tmux)" }
   }
@@ -723,6 +771,7 @@ export async function startTuiSession(opts: {
     const tail = r.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 300)
     return { ok: false, error: `tmux new-session gagal (exit ${r.code})${tail ? ` — ${tail}` : ""}` }
   }
+  touchTuiSession(session, opts.root)
   return { ok: true, session }
 }
 
@@ -732,6 +781,7 @@ export async function captureTuiSession(
   signal?: AbortSignal,
   color = false,
 ): Promise<{ ok: true; screen: string } | { ok: false; error: string }> {
+  await sweepExpiredTuiSessions()
   // -e menyertakan escape sequence warna/style di hasil capture.
   const args = color ? ["capture-pane", "-t", session, "-p", "-e", "-J"] : ["capture-pane", "-t", session, "-p", "-J"]
   const r = await tmux(args, root, signal)
@@ -740,6 +790,7 @@ export async function captureTuiSession(
   if (r.code !== 0) {
     return { ok: false, error: `sesi tmux ${session} tidak ada lagi (proses TUI mungkin sudah berakhir)` }
   }
+  touchTuiSession(session, root)
   return { ok: true, screen: r.output.replace(/\n+$/, "") }
 }
 
@@ -820,6 +871,7 @@ export async function sendTuiKeys(
   signal?: AbortSignal,
   delaysMs?: number[],
 ): Promise<boolean> {
+  await sweepExpiredTuiSessions()
   // Kirim SATU key per panggilan tmux, dengan jeda antar-key.
   // Satu panggilan dengan beberapa key membuat tmux menulis semuanya
   // sekaligus ("jjj"), dan framework TUI seperti Bubble Tea membaca
@@ -835,6 +887,7 @@ export async function sendTuiKeys(
       await sleep(Math.min(2000, Math.max(0, d)))
     }
   }
+  touchTuiSession(session, root)
   return true
 }
 
@@ -854,6 +907,7 @@ export async function sendTuiMouse(
   root: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
+  await sweepExpiredTuiSessions()
   const x = Math.min(500, Math.max(1, Math.round(opts.x ?? 1)))
   const y = Math.min(500, Math.max(1, Math.round(opts.y ?? 1)))
   const count = Math.min(50, Math.max(1, Math.round(opts.count ?? 1)))
@@ -867,10 +921,12 @@ export async function sendTuiMouse(
     if (r.code !== 0 || r.spawnError) return false
     if (i < seqs.length - 1) await sleep(50)
   }
+  touchTuiSession(session, root)
   return true
 }
 
 export async function killTuiSession(session: string, root: string): Promise<void> {
+  tuiSessionRegistry.delete(session)
   if (!findTmux()) return
   await tmux(["kill-session", "-t", session], root)
 }
@@ -886,7 +942,9 @@ export async function resizeTuiSession(
   const opt = await tmux(["set-option", "-t", session, "window-size", "manual"], root, signal)
   if (opt.code !== 0 || opt.spawnError) return false
   const r = await tmux(["resize-window", "-t", session, "-x", String(cols), "-y", String(rows)], root, signal)
-  return r.code === 0 && !r.spawnError
+  const ok = r.code === 0 && !r.spawnError
+  if (ok) touchTuiSession(session, root)
+  return ok
 }
 
 // --- Audit kontras + colorblind palet tema ----------------------------------

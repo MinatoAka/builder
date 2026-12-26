@@ -827,7 +827,10 @@ pesanmu, atau `/builder-on`, untuk menampilkannya):
   dibersihkan kecuali `keepSession: true`. `failOnSlop`
 (+ `slopThreshold: "low"` untuk temuan low khas TUI) menandai laporan
 gagal dan menyertakan saran perbaikan per temuan; tidak ada file yang
-diubah otomatis.
+diubah otomatis. Sesi yang disimpan punya idle TTL
+  (`BUILDER_TUI_IDLE_TTL_MS`, default 30 menit, `0` nonaktif) yang
+  diperpanjang oleh aktivitas capture/keys/mouse/resize dan disapu
+  otomatis saat lewat — tidak ada sesi yatim yang bertahan selamanya.
 - **`builder_web_studio`** `{url?, route?, port?, preview?, screenshot?, width?, height?, audits?, dir?, build?, failOnSlop?, slopThreshold?}` →
   `{ok, url, route, screenshot?, audits, build?, errors}` — Web Studio pilot:
   pastikan preview (atau URL eksplisit untuk screenshot), screenshot, audit
@@ -886,7 +889,11 @@ diubah otomatis.
   dimuat Chromium lokal, challenge JS ditunggu sampai lolos, lalu
   teks/HTML hasilnya dikonversi seperti biasa (`via: "browser"`).
   Tanpa browser terinstall, hasil challenge asli dikembalikan apa
-  adanya dengan catatan fallback gagal di field `error`. Untuk
+  adanya dengan catatan fallback gagal di field `error`. Bila
+  challenge tidak reda setelah menunggu di browser, hasilnya
+  menyertakan `handoff` berstatus `waiting_on_user` (alasan
+  `cloudflare_challenge` + petunjuk resume) — selesaikan secara
+  manual lalu panggil ulang URL yang sama. Untuk
   fetch teks biasa, jalur lama `tui_render` → preview → screenshot
   dan `builder_screenshot` web tetap ada.
 - **`builder_worktree`** `{action, name?, ref?, force?}` →

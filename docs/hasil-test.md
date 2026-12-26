@@ -695,3 +695,22 @@ fail 0 (duration_ms 160126.437543); typecheck bersih.
   (slow, laporan gagal + file sumber tidak berubah).
 
 Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 70755.262057); suite slow (BUILDER_TEST_SLOW=1): tests 44, pass 44, fail 0 (duration_ms 109591.630687); typecheck bersih.
+
+## v0.30.0 — handoff challenge terstruktur + idle TTL sesi TUI
+
+- Fallback browser `builder_webfetch`: challenge Cloudflare yang
+  tidak reda (timeout tunggu `waitForFunction` atau masih challenged
+  setelah ekstraksi) kini menyertakan `handoff` berstatus
+  `waiting_on_user` (alasan `cloudflare_challenge` + petunjuk
+  resume) — status eksplisit untuk diselesaikan manual lalu dipanggil
+  ulang, bukan sekadar error. Field lama tidak berubah.
+- Idle TTL sesi TUI: sesi dari `startTuiSession` dicatat masa hidupnya
+  (`BUILDER_TUI_IDLE_TTL_MS`, default 30 menit, `0` nonaktif);
+  aktivitas capture/keys/mouse/resize memperpanjang, sweep
+  oportunistik membunuh yang lewat TTL — `keepSession` tidak lagi
+  berarti hidup selamanya dan tidak ada sesi yatim yang menumpuk.
+- Test slow baru (2): sesi tersimpan kedaluwarsa terbukti lewat
+  capture kedua yang gagal; challenge tak reda menghasilkan
+  handoff. Test fallback sukses dan retry webfetch tetap hijau.
+
+Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 72956.177211); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 162395.654729); typecheck bersih.
