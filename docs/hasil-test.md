@@ -730,3 +730,19 @@ Suite cepat: tests 94, suites 22, pass 94, fail 0 (duration_ms 72956.177211); su
   dilewati tanpa probe.
 
 Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47573.092951); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 126845.469587); typecheck bersih.
+
+## v0.32.0 — baseline known-failures di gerbang slop (tidak pernah clean)
+
+- Gerbang slop ketiga Studio kini memahami baseline:
+  `knownSlopFailures` (kunci `type|file`) memisahkan temuan menjadi
+  dikenal vs baru. Temuan baru tetap memicu gerbang (build ditahan);
+  baseline yang diterima eksplisit (`acceptKnownSlop`) menghasilkan
+  verdict `passed_with_known_failures` dengan `ok` tetap false —
+  tidak pernah dilaporkan clean pass, dan saran perbaikan tetap
+  disertakan untuk semua temuan. Eksekusi perbaikan tetap keputusan
+  pemanggil; tidak ada file yang diubah otomatis.
+- Test gerbang web diperluas: baseline diterima (build jalan,
+  verdict passed_with_known_failures) vs baseline tanpa penerimaan
+  (build ditahan, verdict fail).
+
+Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47387.725295); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 125893.711411); typecheck bersih.

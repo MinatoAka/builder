@@ -843,7 +843,11 @@ diubah otomatis. Sesi yang disimpan punya idle TTL
   secrets/slop; `deps` hanya bila diminta), build web opsional. Error audit
   dicatat per audit dan membuat `ok: false` secara jujur. `failOnSlop` menahan build
   opsional saat temuan slop mencapai ambang dan menyertakan saran
-  perbaikan; tanpa flag itu temuan tetap isi laporan.
+  perbaikan; tanpa flag itu temuan tetap isi laporan. Baseline
+  `knownSlopFailures` (kunci `type|file`) dengan `acceptKnownSlop`
+  menghasilkan verdict `passed_with_known_failures` — tidak pernah
+  clean pass, saran tetap disertakan, dan eksekusi perbaikan tetap
+  keputusan pemanggil.
 - **`builder_apk_studio`** `{type?, build?, audit?, failOnSlop?, slopThreshold?}` →
   `{ok, type, apk, apk_mb, audit?, audit_security?, runtime}` — APK Studio
   pilot: build APK (default) atau pakai yang terbaru di output build,

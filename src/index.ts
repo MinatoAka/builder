@@ -2010,16 +2010,46 @@ function buildTools(state: State) {
   const parseSlopGateOpts = (input: any) => ({
     failOnSlop: input?.failOnSlop === true,
     slopThreshold: input?.slopThreshold === "low" ? "low" : "medium",
+    knownSlopFailures: Array.isArray(input?.knownSlopFailures)
+      ? input.knownSlopFailures.map((k: unknown) => String(k).trim()).filter(Boolean).slice(0, 500)
+      : [],
+    acceptKnownSlop: input?.acceptKnownSlop === true,
   })
-  const evaluateSlopGate = (issues: any[], opts: { failOnSlop: boolean; slopThreshold: string }) => {
+  const evaluateSlopGate = (
+    issues: any[],
+    opts: { failOnSlop: boolean; slopThreshold: string; knownSlopFailures?: string[]; acceptKnownSlop?: boolean },
+  ) => {
     const rank = (s?: string) => (s === "high" ? 3 : s === "low" ? 1 : 2) // severity hilang (rendered web) = medium
     const want = opts.slopThreshold === "low" ? 1 : 2
     const atOrAbove = issues.filter((i) => rank(i.severity) >= want)
+    const knownSet = new Set((opts.knownSlopFailures ?? []).map((k) => k.trim()).filter(Boolean))
+    const keyOf = (i: any) => `${i.type}|${typeof i.file === "string" ? i.file : ""}`
+    const known = atOrAbove.filter((i) => knownSet.has(keyOf(i)))
+    const fresh = atOrAbove.filter((i) => !knownSet.has(keyOf(i)))
+    // Baseline yang diketahui tidak pernah dilaporkan clean: tanpa
+    // penerimaan eksplisit ia tetap memicu gerbang; dengan penerimaan,
+    // verdict-nya passed_with_known_failures (ok tetap false di pemanggil).
+    const triggered = opts.failOnSlop && (fresh.length > 0 || (known.length > 0 && opts.acceptKnownSlop !== true))
+    const verdict = !opts.failOnSlop
+      ? "not_gated"
+      : fresh.length > 0
+        ? "fail"
+        : known.length > 0
+          ? opts.acceptKnownSlop === true
+            ? "passed_with_known_failures"
+            : "fail"
+          : "pass"
     return {
       enabled: opts.failOnSlop,
       threshold: opts.slopThreshold,
-      triggered: opts.failOnSlop && atOrAbove.length > 0,
-      counts: { considered: issues.length, at_or_above_threshold: atOrAbove.length },
+      triggered,
+      verdict,
+      counts: {
+        considered: issues.length,
+        at_or_above_threshold: atOrAbove.length,
+        known_failures: known.length,
+        new_failures: fresh.length,
+      },
       suggestions: issues.slice(0, 20),
     }
   }
@@ -2156,7 +2186,7 @@ function buildTools(state: State) {
         ...normalizeSlopIssues(slopSource.issues, "source"),
       ]
       const slopGate = evaluateSlopGate(slopIssues, slopGateOpts)
-      if (slopGate.triggered) failures++
+      if (slopGate.triggered || slopGate.verdict === "passed_with_known_failures") failures++
       return jsonResult({
         ok: failures === 0,
         lang,
@@ -2272,6 +2302,11 @@ function buildTools(state: State) {
         `slop_gate: ${slopGate.counts.at_or_above_threshold} temuan slop >= ${slopGate.threshold} — build ditahan; terapkan saran perbaikan hanya setelah persetujuan`,
       )
     }
+    if (slopGate.verdict === "passed_with_known_failures") {
+      errors.push(
+        `slop_gate: passed with ${slopGate.counts.known_failures} known failures — bukan clean pass; saran perbaikan tetap disertakan, eksekusi di tangan pemanggil`,
+      )
+    }
 
     let build: any
     if (input?.build === true && !slopGate.triggered) {
@@ -2385,7 +2420,7 @@ function buildTools(state: State) {
     const apkSlopIssues = slop ? normalizeSlopIssues(slop.issues, "apk_source") : []
     const apkSlopGate = slop ? evaluateSlopGate(apkSlopIssues, slopGateOpts) : undefined
     return jsonResult({
-      ok: auditErrors.length === 0,
+      ok: auditErrors.length === 0 && apkSlopGate?.verdict !== "passed_with_known_failures",
       type,
       apk: apkRel,
       ...(slop ? { slop: { issues: slop.issues.slice(0, 20), total: slop.issues.length, ...(slop.truncated ? { truncated: true } : {}) } } : {}),
@@ -4214,6 +4249,8 @@ export default Plugin.define({
             build: { type: "boolean", description: "Also run builder_build_web at the end (default false)" },
             failOnSlop: { type: "boolean", description: "Treat slop findings at/above slopThreshold as studio failure and withhold the optional build (default false)" },
             slopThreshold: { type: "string", description: "low | medium (default medium; low also gates low-severity findings)" },
+            knownSlopFailures: { type: "array", items: { type: "string" }, description: "Accepted known slop issue keys 'type|file' treated as baseline debt (never reported clean)" },
+            acceptKnownSlop: { type: "boolean", description: "Proceed despite baseline-only slop findings; verdict passed_with_known_failures and ok stays false (default false)" },
           },
           additionalProperties: false,
         },
@@ -4247,6 +4284,8 @@ export default Plugin.define({
             audit: { type: "boolean", description: "Run audit_apk + audit_apk_security (default true)" },
             failOnSlop: { type: "boolean", description: "Scan source slop before building; withhold the build when findings reach slopThreshold (default false)" },
             slopThreshold: { type: "string", description: "low | medium (default medium; low also gates low-severity findings)" },
+            knownSlopFailures: { type: "array", items: { type: "string" }, description: "Accepted known slop issue keys 'type|file' treated as baseline debt (never reported clean)" },
+            acceptKnownSlop: { type: "boolean", description: "Proceed despite baseline-only slop findings; verdict passed_with_known_failures and ok stays false (default false)" },
           },
           additionalProperties: false,
         },
@@ -4294,6 +4333,8 @@ export default Plugin.define({
             keepSession: { type: "boolean", description: "Keep the tmux session alive after the report (default false)" },
             failOnSlop: { type: "boolean", description: "Mark the report failed when slop findings reach slopThreshold; suggestions only, no auto-fixes (default false)" },
             slopThreshold: { type: "string", description: "low | medium (default medium; TUI slop findings are low, so set low to gate them)" },
+            knownSlopFailures: { type: "array", items: { type: "string" }, description: "Accepted known slop issue keys 'type|file' treated as baseline debt (never reported clean)" },
+            acceptKnownSlop: { type: "boolean", description: "Proceed despite baseline-only slop findings; verdict passed_with_known_failures and ok stays false (default false)" },
           },
           additionalProperties: false,
         },

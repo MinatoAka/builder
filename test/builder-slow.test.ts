@@ -1005,6 +1005,19 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       const open = await call("builder_web_studio", { url, screenshot: false, audits: ["slop"] })
       assert.equal(open.parsed.ok, true, JSON.stringify(open.parsed))
       assert.equal(open.parsed.slop_gate?.triggered, false)
+
+      const knownKeys = ["purple_blue_gradient|src/style.css", "placeholder_copy|index.html"]
+      const knownOnly = await call("builder_web_studio", { url, screenshot: false, audits: ["slop"], build: true, failOnSlop: true, knownSlopFailures: knownKeys, acceptKnownSlop: true })
+      assert.equal(knownOnly.parsed.ok, false, JSON.stringify(knownOnly.parsed))
+      assert.equal(knownOnly.parsed.slop_gate.verdict, "passed_with_known_failures")
+      assert.equal(knownOnly.parsed.slop_gate.counts.new_failures, 0)
+      assert.ok(knownOnly.parsed.slop_gate.counts.known_failures >= 1)
+      assert.notEqual(knownOnly.parsed.build, undefined)
+
+      const knownNoAccept = await call("builder_web_studio", { url, screenshot: false, audits: ["slop"], build: true, failOnSlop: true, knownSlopFailures: knownKeys })
+      assert.equal(knownNoAccept.parsed.ok, false, JSON.stringify(knownNoAccept.parsed))
+      assert.equal(knownNoAccept.parsed.build, undefined)
+      assert.equal(knownNoAccept.parsed.slop_gate.verdict, "fail")
     } finally {
       cleanup()
       server.close()
