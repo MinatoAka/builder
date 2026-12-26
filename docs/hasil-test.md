@@ -746,3 +746,17 @@ Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47573.092951); su
   (build ditahan, verdict fail).
 
 Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47387.725295); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 125893.711411); typecheck bersih.
+
+## v0.32.1 — perbaikan skema keys studio/matrix (string kini diterima validator)
+
+- Skema input `builder_tui_studio.keys` dan `builder_tui_matrix`
+  `scenarios[].keys` kini `anyOf` string|object, menyamai
+  `builder_tui_keys` yang memang menerima string ("Down", "Enter")
+  maupun objek {key, repeat, intervalMs}. Sebelumnya keduanya
+  object-only sehingga panggilan lewat Code Mode dengan keys string
+  ditolak validator sebelum eksekusi — padahal panggilan native
+  langsung jalan. Perilaku runtime tidak berubah.
+- Assertion regresi di test registrasi: skema keys studio dan matrix
+  wajib memuat alternatif string.
+
+Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 105654.916158); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 159902.94671); typecheck bersih.

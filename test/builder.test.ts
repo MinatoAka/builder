@@ -2160,6 +2160,12 @@ describe("detectTuiPreset (TUI Studio)", () => {
     assert.ok(defs.has("builder_tui_studio"), [...defs.keys()].filter((k) => k.includes("studio")).join(","))
     // Regresi harness-tool-bugs-2026-12: command adalah array, bukan string.
     assert.equal(defs.get("builder_tui_studio").input.properties.command.type, "array")
+    // Regresi sesi sebelah 2026-12-27: keys studio/matrix menerima string seperti
+    // tui_keys (anyOf string|object), bukan object-only yang ditolak validator Code Mode.
+    const studioKeys = defs.get("builder_tui_studio").input.properties.keys.items
+    assert.ok(JSON.stringify(studioKeys).includes('"string"'), JSON.stringify(studioKeys))
+    const matrixKeys = defs.get("builder_tui_matrix").input.properties.scenarios.items.properties.keys.items
+    assert.ok(JSON.stringify(matrixKeys).includes('"string"'), JSON.stringify(matrixKeys))
   })
 
   test("web/apk studio: terdaftar, grup build terpicu frasa studio, gagal jujur di root kosong", async () => {

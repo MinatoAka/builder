@@ -4322,7 +4322,7 @@ export default Plugin.define({
             rows: { type: "integer", minimum: 10, maximum: 100 },
             waitMs: { type: "integer", minimum: 100, maximum: 30000 },
             waitFor: { type: "string", description: "Wait until screen text matches this pattern/substring" },
-            keys: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional key/mouse steps forwarded to builder_tui_keys" },
+            keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] }, description: "Optional key/mouse steps forwarded to builder_tui_keys (strings like \"Down\" or {key, repeat, intervalMs} objects)" },
             mouse: { type: "object", additionalProperties: true },
             env: { type: "object", additionalProperties: true },
             screenshot: { type: "boolean", description: "Capture a PNG screenshot of the screen (default true)" },
@@ -4584,7 +4584,7 @@ export default Plugin.define({
                 type: "object",
                 properties: {
                   name: { type: "string" },
-                  keys: { type: "array", items: { type: "object", additionalProperties: true } },
+                  keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] } },
                   mouse: { type: "object", additionalProperties: true },
                   waitFor: { type: "string" },
                 },
