@@ -819,23 +819,30 @@ pesanmu, atau `/builder-on`, untuk menampilkannya):
   `goldenDir` sebagai `<tema>-<cols>x<rows>-<n>.png` bila diberikan,
   dibandingkan byte-per-byte dengan golden yang sudah ada), sehingga
   verifikasi frame gradien/layout/rusak lebar cukup satu panggilan.
-- **`builder_tui_studio`** `{dir?, lang?, command?, cols?, rows?, waitMs?, waitFor?, keys?, mouse?, env?, screenshot?, matrix?, sizes?, themes?, goldenDir?, keepSession?}` →
+- **`builder_tui_studio`** `{dir?, lang?, command?, cols?, rows?, waitMs?, waitFor?, keys?, mouse?, env?, screenshot?, matrix?, sizes?, themes?, goldenDir?, keepSession?, failOnSlop?, slopThreshold?}` →
   `{ok, lang, preset_source, command, screen, audit, screenshot?, matrix?}` —
   TUI Studio pilot: deteksi preset bahasa umum (go/rust/python/typescript/node
   dari penanda proyek) atau command eksplisit, capture layar hidup sekali,
   audit ANSI, keys opsional, screenshot PNG, matrix opsional; sesi
-  dibersihkan kecuali `keepSession: true`.
-- **`builder_web_studio`** `{url?, route?, port?, preview?, screenshot?, width?, height?, audits?, dir?, build?}` →
+  dibersihkan kecuali `keepSession: true`. `failOnSlop`
+(+ `slopThreshold: "low"` untuk temuan low khas TUI) menandai laporan
+gagal dan menyertakan saran perbaikan per temuan; tidak ada file yang
+diubah otomatis.
+- **`builder_web_studio`** `{url?, route?, port?, preview?, screenshot?, width?, height?, audits?, dir?, build?, failOnSlop?, slopThreshold?}` →
   `{ok, url, route, screenshot?, audits, build?, errors}` — Web Studio pilot:
   pastikan preview (atau URL eksplisit untuk screenshot), screenshot, audit
   terpilih (default layout/contrast/accessibility/performance/web_security/
   secrets/slop; `deps` hanya bila diminta), build web opsional. Error audit
-  dicatat per audit dan membuat `ok: false` secara jujur.
-- **`builder_apk_studio`** `{type?, build?, audit?}` →
+  dicatat per audit dan membuat `ok: false` secara jujur. `failOnSlop` menahan build
+  opsional saat temuan slop mencapai ambang dan menyertakan saran
+  perbaikan; tanpa flag itu temuan tetap isi laporan.
+- **`builder_apk_studio`** `{type?, build?, audit?, failOnSlop?, slopThreshold?}` →
   `{ok, type, apk, apk_mb, audit?, audit_security?, runtime}` — APK Studio
   pilot: build APK (default) atau pakai yang terbaru di output build,
   audit statis + keamanan APK, lalu deteksi runtime via adb (hanya deteksi
   keberadaan device — capture runtime tidak dikarang bila tidak ada).
+  `failOnSlop` memindai sumber sebelum build dan menahan build bila
+  terpicu, dengan saran perbaikan per temuan.
 - **`builder_backtest_sweep`** `{symbols, grid?, feeScenarios?, binary?, configPath?, splitHalf?, timeoutMs?, outFile?}` →
   `{ok, rows, errors, out_file?}` — sweep parameter backtest dalam
   satu panggilan: grid override config (path bertitik di JSON
