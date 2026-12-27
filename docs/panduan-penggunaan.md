@@ -836,6 +836,9 @@ diubah otomatis. Sesi yang disimpan punya idle TTL
   (`BUILDER_TUI_IDLE_TTL_MS`, default 30 menit, `0` nonaktif) yang
   diperpanjang oleh aktivitas capture/keys/mouse/resize dan disapu
   otomatis saat lewat — tidak ada sesi yatim yang bertahan selamanya.
+  Sesi yang disapu hanya dilupakan setelah kematian tmux-nya
+  terverifikasi (`has-session`); kill yang gagal mempertahankan entri
+  registry untuk dicoba sweep berikutnya.
 - **`builder_web_studio`** `{url?, route?, port?, preview?, screenshot?, width?, height?, audits?, dir?, build?, failOnSlop?, slopThreshold?}` →
   `{ok, url, route, screenshot?, audits, build?, errors}` — Web Studio pilot:
   pastikan preview (atau URL eksplisit untuk screenshot), screenshot, audit

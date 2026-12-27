@@ -1360,6 +1360,24 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("killTuiSession memverifikasi sesi benar-benar mati (idempoten)", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.py"), "import time\nprint('KILL READY', flush=True)\ntime.sleep(60)\n")
+    const started = await startTuiSession({ root, command: ["python3", "main.py"], cols: 80, rows: 24 })
+    if (!started.ok) return
+    try {
+      const cap = await captureTuiSession(started.session, root, undefined, true)
+      assert.equal(cap.ok, true, JSON.stringify(cap))
+      assert.equal(await killTuiSession(started.session, root), true)
+      const after = await captureTuiSession(started.session, root, undefined, true)
+      assert.equal(after.ok, false, JSON.stringify(after))
+      // Membunuh sesi yang sudah mati juga dilaporkan selesai (idempoten).
+      assert.equal(await killTuiSession(started.session, root), true)
+    } finally {
+      await killTuiSession(started.session, root)
+    }
+  })
+
   test("builder_webfetch: challenge Cloudflare jatuh ke fallback browser headless", async () => {
     const { default: http } = await import("node:http")
     const server = http.createServer((req, res) => {

@@ -727,9 +727,9 @@ export async function sweepExpiredTuiSessions(): Promise<number> {
   let killed = 0
   for (const [session, entry] of [...tuiSessionRegistry.entries()]) {
     if (entry.expiresAt > now) continue
-    tuiSessionRegistry.delete(session)
-    await killTuiSession(session, entry.root)
-    killed++
+    // Entri hanya dilupakan killTuiSession setelah kematian terverifikasi;
+    // kegagalan mempertahankan entri untuk sweep berikutnya.
+    if (await killTuiSession(session, entry.root)) killed++
   }
   if (tuiSessionRegistry.size) scheduleTuiSweep()
   return killed
@@ -925,10 +925,30 @@ export async function sendTuiMouse(
   return true
 }
 
-export async function killTuiSession(session: string, root: string): Promise<void> {
-  tuiSessionRegistry.delete(session)
-  if (!findTmux()) return
-  await tmux(["kill-session", "-t", session], root)
+/**
+ * Bunuh sesi lalu verifikasi ia benar-benar mati sebelum entri registry
+ * dilupakan (pola settled-state: jangan anggap sukses tanpa bukti).
+ * Mengembalikan true bila sesi terbukti tidak ada lagi. Bila kill gagal
+ * dan sesi masih hidup, entri registry dipertahankan agar sweep TTL
+ * berikutnya mencoba lagi — sesi yatim tidak dilupakan diam-diam.
+ * Idempoten: membunuh sesi yang sudah mati juga mengembalikan true.
+ */
+export async function killTuiSession(session: string, root: string): Promise<boolean> {
+  if (!findTmux()) {
+    // Tanpa tmux tidak ada sesi yang bisa hidup; lupakan entri registry.
+    tuiSessionRegistry.delete(session)
+    return true
+  }
+  const r = await tmux(["kill-session", "-t", session], root)
+  if (r.code === 0 && !r.spawnError) {
+    tuiSessionRegistry.delete(session)
+    return true
+  }
+  // Kill gagal: sesi mungkin sudah mati di antara waktu — verifikasi.
+  const check = await tmux(["has-session", "-t", session], root)
+  const gone = check.code !== null && check.code !== 0
+  if (gone) tuiSessionRegistry.delete(session)
+  return gone
 }
 
 /** Ubah ukuran window sesi berjalan (aplikasi menerima SIGWINCH). */

@@ -760,3 +760,21 @@ Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 47387.725295); su
   wajib memuat alternatif string.
 
 Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 105654.916158); suite slow (BUILDER_TEST_SLOW=1): tests 46, pass 46, fail 0 (duration_ms 159902.94671); typecheck bersih.
+
+## v0.32.2 — kill sesi TUI terverifikasi sebelum dilupakan (adopsi pola settled-state Daytona)
+
+- `killTuiSession` kini mengembalikan boolean terbukti: entri registry
+  hanya dihapus setelah `kill-session` berhasil atau `has-session`
+  membuktikan sesi sudah tidak ada (idempoten untuk sesi yang sudah
+  mati).
+- Sweep TTL tidak lagi menghapus entri sebelum membunuh: kill yang
+  gagal mempertahankan entri agar sweep berikutnya mencoba lagi;
+  sesi yatim tidak dilupakan diam-diam.
+- Pola host-key pinning SSH Daytona (manual pin > auto-pin TOFU
+  fail-closed > inherited, tanpa mode nonaktif) belum diadopsi sebagai
+  kode — ekosistem belum punya jalur eksekusi SSH sendiri; dicatat
+  sebagai referensi di memori global.
+- Test slow baru: kill terverifikasi + idempoten pada sesi tmux
+  sungguhan.
+
+Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 62358.57107); suite slow (BUILDER_TEST_SLOW=1): tests 47, suites 1, pass 47, fail 0 (duration_ms 177624.720193); typecheck bersih.
