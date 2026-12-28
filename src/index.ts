@@ -58,6 +58,7 @@ import {
   sendTuiMouse,
   startTuiSession,
   tuiSlopMetrics,
+  tuiStateLine,
   stripAnsi,
   waitForScreen,
 } from "./tui.ts"
@@ -1408,6 +1409,7 @@ function buildTools(state: State) {
       ok: true,
       session,
       stopped,
+      state_line: tuiStateLine({ ok: true, stopped, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
       cols: dims.cols,
       rows: dims.rows,
       lines: screen.split("\n").length,
@@ -1525,6 +1527,7 @@ function buildTools(state: State) {
       ok: true,
       session,
       stopped,
+      state_line: tuiStateLine({ ok: true, stopped, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
       cols: dims.cols,
       rows: dims.rows,
       lines: screen.split("\n").length,
@@ -2189,6 +2192,7 @@ function buildTools(state: State) {
       if (slopGate.triggered || slopGate.verdict === "passed_with_known_failures") failures++
       return jsonResult({
         ok: failures === 0,
+        state_line: failures === 0 ? "● pass — audit bersih, tanpa kegagalan" : `△ issues — ${failures} kegagalan (lihat audit/slop di hasil ini)`,
         lang,
         preset_source: det.preset?.source,
         command,

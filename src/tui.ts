@@ -1432,3 +1432,22 @@ export function scanTuiSourceSlop(rootAbs: string): { issues: TuiSourceSlopIssue
   }
   return { issues, truncated }
 }
+
+/** Grammar status output TUI (glif + kata, state terpisah): dipakai sebagai
+ * field `state_line` pada hasil capture/keys agar keadaan kosong, timeout
+ * tunggu, dan berhenti terbaca sekilas tanpa menafsir ulang field mentah. */
+export interface TuiStateInput {
+  ok: boolean
+  stopped?: boolean
+  waitForGiven?: boolean
+  conditionMet?: boolean
+  screen: string
+}
+
+export function tuiStateLine(s: TuiStateInput): string {
+  if (!s.ok) return "✗ error — lihat field error untuk penyebabnya"
+  if (s.stopped) return "○ stopped — sesi sudah dimatikan; capture baru untuk memulai lagi"
+  if (s.screen.trim() === "") return "△ empty — layar kosong; naikkan waitMs atau periksa command-nya"
+  if (s.waitForGiven && s.conditionMet === false) return "△ timeout — kondisi tunggu belum terpenuhi; naikkan waitMs"
+  return "● running — sesi hidup dan layar terisi"
+}
