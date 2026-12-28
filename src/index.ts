@@ -2320,6 +2320,7 @@ function buildTools(state: State) {
 
     return jsonResult({
       ok: errors.length === 0,
+      state_line: errors.length === 0 ? "● pass — semua audit web lolos" : `△ issues — ${errors.length} gagal (lihat field errors)`,
       url,
       route: effectiveRoute,
       preview: previewInfo ? { ok: previewInfo.ok, url: previewInfo.url, running: previewInfo.running } : { skipped: true },
@@ -2992,8 +2993,10 @@ function buildTools(state: State) {
         fs.writeFileSync(outFileAbs, JSON.stringify({ rows, errors }, null, 2) + "\n", "utf8")
       }
     }
+    const apkStateLine = errors.length === 0 && rows.length > 0 ? "● pass — APK build lolos" : `△ issues — ${errors.length} gagal (lihat field errors)`;
     return jsonResult({
       ok: errors.length === 0 && rows.length > 0,
+      state_line: apkStateLine,
       rows,
       errors,
       ...(outFileAbs ? { out_file: outFileAbs } : {}),
