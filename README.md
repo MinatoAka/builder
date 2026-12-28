@@ -139,3 +139,18 @@ ringkasan. Isinya:
 - [Hasil Test & Verifikasi](docs/hasil-test.md) — bukti test otomatis dan smoke test runtime
 
 Lisensi: MIT ([LICENSE](LICENSE)); lisensi tambahan MITNC (MIT + No Claude) di [LICENSE-MITNC](LICENSE-MITNC).
+
+## Changelog (Keep-a-Changelog)
+
+Catatan rilis ke depan memakai heading `Added / Changed / Fixed` (Keep-a-Changelog) di sini — satu baris per perubahan, versi rilis sebagai judul.
+
+### Added
+- `tuiStateLine` di `src/tui.ts`: lima state TUI ber-glif+kata — `✗ error`, `○ stopped`, `△ empty`, `△ timeout`, `● running` — sebagai field `state_line` hasil `builder_tui_capture` / `builder_tui_keys`.
+- `state_line` hasil sukses `builder_tui_studio` (`● pass` / `△ issues`).
+
+### Changed
+- `builder_web_studio` / `builder_apk_studio` kini melaporkan `state_line` (`● pass — semua audit web lolos`, `△ issues — N gagal (lihat field errors)`, APK sepadan) — konsisten dengan studio lain, field lama tidak berubah.
+- Clone live builder disinkron ke `eb89541` + restart server agar grammar berlaku live (terverifikasi: `web_studio` membalas `△ issues — 6 gagal …`).
+
+### Fixed
+- —
