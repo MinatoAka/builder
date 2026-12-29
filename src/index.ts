@@ -3324,6 +3324,7 @@ function buildTools(state: State) {
         duration_ms: r.durationMs,
         attempt_ms: r.attemptMs,
         via: "direct",
+        ...(r.cached ? { cached: true } : {}),
         ...(r.status >= 400 ? { error: `HTTP ${r.status}` } : {}),
       })
     } catch (err) {

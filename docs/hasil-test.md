@@ -836,3 +836,27 @@ Suite cepat: tests 98, suites 22, pass 98, fail 0 (duration_ms
 
 Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 49046.273732 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.2 — transport webfetch: cache validator, keep-alive, dekode konten
+
+- **Cache kondisional sesi**: `FetchState.validators` menyimpan
+  `{etag,lastModified,body,contentType,status}` per URL dari respons
+  200 utuh (maks 200 entri, tertua dibuang). Request berikutnya ke
+  URL sama mengirim `If-None-Match`/`If-Modified-Since` (kecuali
+  pemanggil memasang sendiri); respons 304 dilayani dari body
+  tersimpan dengan `cached: true` pada hasil.
+- **Keep-alive per origin**: `http.Agent`/`https.Agent` disimpan di
+  state dan dipakai ulang antar-attempt/redirect/conditional —
+  retry ke host sama tidak membuka TCP+TLS baru. Agent dimusnahkan
+  massal bila origin mencapai 50.
+- **Dekode content-encoding**: `Accept-Encoding: gzip, deflate, br`
+  dengan dekode `zlib` bawaan; cap `maxBytes` diterapkan lagi
+  sesudah dekode (payload mekar dipotong + `truncated`). Gagal
+  dekode jatuh ke body mentah apa adanya.
+- Test slow baru: rute `/gz` (gzip terdekode benar), `/etag`
+  (fetch kedua terlayani 304 dari cache, `cached: true`), dan test
+  keep-alive tersendiri (dua fetch satu origin = satu koneksi).
+  Suite slow kini 48 test.
+
+Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
+78110.47997 lokal); typecheck bersih. Suite slow hanya via CI.

@@ -1,5 +1,6 @@
 import * as http from "node:http"
 import * as https from "node:https"
+import * as zlib from "node:zlib"
 
 // Webfetch teroptimasi: fetch URL untuk konteks model dengan fitur
 // transport yang tidak dibuka webfetch bawaan — retry+backoff,
@@ -14,10 +15,17 @@ export interface FetchState {
   jar: Map<string, Map<string, string>>
   lastByOrigin: Map<string, number>
   chainByOrigin: Map<string, Promise<unknown>>
+  /** Cache validator HTTP per URL untuk conditional request
+   *  (If-None-Match/If-Modified-Since): respons 304 dilayani dari
+   *  cache sesi ini alih-alih mengunduh ulang body yang sama. */
+  validators: Map<string, { etag?: string; lastModified?: string; body: Buffer; contentType: string; status: number }>
+  /** Agent keep-alive per origin: retry/redirect/conditional request
+   *  ke host yang sama memakai ulang koneksi TCP+TLS yang ada. */
+  agents: Map<string, http.Agent>
 }
 
 export function createFetchState(): FetchState {
-  return { jar: new Map(), lastByOrigin: new Map(), chainByOrigin: new Map() }
+  return { jar: new Map(), lastByOrigin: new Map(), chainByOrigin: new Map(), validators: new Map(), agents: new Map() }
 }
 
 export interface WebfetchOptions {
@@ -55,6 +63,8 @@ export interface WebfetchResult {
   durationMs: number
   /** durasi request tiap attempt saja, tanpa jeda backoff/rate-limit (ms) */
   attemptMs: number[]
+  /** true bila body dilayani dari cache validator sesi ini (respons 304) */
+  cached?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -147,6 +157,31 @@ interface RawResponse {
   truncated: boolean
 }
 
+/** Dekode content-encoding (gzip/deflate/br) dari body yang terkumpul.
+ *  Cap diterapkan lagi sesudah dekode: payload terkompresi kecil bisa
+ *  mekar jauh melewati maxBytes (zip-bomb kecil-kecilan ditolak di sini). */
+function decodeContentEncoding(body: Buffer, encoding: string | string[] | undefined, maxBytes: number): { body: Buffer; truncated: boolean } {
+  const enc = String(encoding ?? "").toLowerCase()
+  let out = body
+  try {
+    if (enc.includes("gzip")) out = zlib.gunzipSync(body)
+    else if (enc.includes("br")) out = zlib.brotliDecompressSync(body)
+    else if (enc.includes("deflate")) {
+      try {
+        out = zlib.inflateSync(body)
+      } catch {
+        out = zlib.inflateRawSync(body)
+      }
+    } else {
+      return { body, truncated: false }
+    }
+  } catch {
+    return { body, truncated: false }
+  }
+  if (out.length > maxBytes) return { body: out.subarray(0, maxBytes), truncated: true }
+  return { body: out, truncated: false }
+}
+
 async function rawRequestOnce(
   target: URL,
   opts: {
@@ -155,6 +190,7 @@ async function rawRequestOnce(
     userAgent: string
     extraHeaders: Record<string, string>
     signal?: AbortSignal
+    agent?: http.Agent
   },
 ): Promise<RawResponse> {
   const isHttps = target.protocol === "https:"
@@ -162,7 +198,7 @@ async function rawRequestOnce(
     host: target.host,
     "user-agent": opts.userAgent,
     accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
-    "accept-encoding": "identity",
+    "accept-encoding": "gzip, deflate, br",
     ...opts.extraHeaders,
   }
   const reqOpts: https.RequestOptions = {
@@ -172,7 +208,7 @@ async function rawRequestOnce(
     path: `${target.pathname}${target.search}`,
     method: "GET",
     headers,
-    agent: false,
+    agent: opts.agent ?? false,
     timeout: opts.attemptTimeoutMs,
   }
   return await new Promise<RawResponse>((resolve, reject) => {
@@ -218,7 +254,8 @@ async function rawRequestOnce(
         if (settled) return
         settled = true
         opts.signal?.removeEventListener("abort", onAbort)
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), truncated })
+        const decoded = decodeContentEncoding(Buffer.concat(chunks), res.headers["content-encoding"], opts.maxBytes)
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: decoded.body, truncated: truncated || decoded.truncated })
       }
       res.on("end", done)
       res.on("close", done)
@@ -271,6 +308,24 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
   const maxBytes = Math.min(2000000, Math.max(1024, opts.maxBytes ?? 200000))
   const format = opts.format ?? "markdown"
   const userAgent = opts.userAgent?.trim() || "builder-webfetch/1.0"
+  // Agent keep-alive per origin (dibuat sekali per sesi, dipakai ulang
+  // antar-attempt/redirect/conditional request ke host yang sama).
+  const agentFor = (u: URL): http.Agent => {
+    const key = `${u.protocol}//${u.hostname}:${u.port || (u.protocol === "https:" ? 443 : 80)}`
+    let ag = state.agents.get(key)
+    if (!ag) {
+      if (state.agents.size >= 50) {
+        for (const old of state.agents.values()) old.destroy()
+        state.agents.clear()
+      }
+      ag =
+        u.protocol === "https:"
+          ? new https.Agent({ keepAlive: true, maxSockets: 4, timeout: 30000 })
+          : new http.Agent({ keepAlive: true, maxSockets: 4, timeout: 30000 })
+      state.agents.set(key, ag)
+    }
+    return ag
+  }
 
   let attempts = 0
   let redirects = 0
@@ -291,9 +346,15 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
         if (jarForHost && jarForHost.size) {
           headers.cookie = [...jarForHost.entries()].map(([k, v]) => `${k}=${v}`).join("; ")
         }
+        // Conditional request dari cache validator sesi ini (kecuali
+        // pemanggil sudah memasang headernya sendiri).
+        const cachedForUrl = state.validators.get(url.href)
+        const hasHeader = (name: string) => Object.keys(headers).some((k) => k.toLowerCase() === name)
+        if (cachedForUrl?.etag && !hasHeader("if-none-match")) headers["if-none-match"] = cachedForUrl.etag
+        if (cachedForUrl?.lastModified && !hasHeader("if-modified-since")) headers["if-modified-since"] = cachedForUrl.lastModified
         const remaining = deadline - Date.now()
         const attemptTimeout = Math.min(opts.attemptTimeoutMs && opts.attemptTimeoutMs > 0 ? opts.attemptTimeoutMs : remaining, remaining)
-        const resp = await withRateLimit(state, url.origin, Math.max(0, opts.minIntervalMs ?? 0), async () => {
+        let resp = await withRateLimit(state, url.origin, Math.max(0, opts.minIntervalMs ?? 0), async () => {
           const reqStartedAt = Date.now()
           try {
             return await rawRequestOnce(url, {
@@ -302,11 +363,41 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
               userAgent,
               extraHeaders: headers,
               signal: opts.signal,
+              agent: agentFor(url),
             })
           } finally {
             attemptElapsed += Date.now() - reqStartedAt
           }
         })
+        // Cache validator sesi: 304 dilayani dari body tersimpan;
+        // respons 200 utuh dengan validator disimpan untuk conditional
+        // request berikutnya (bounded 200 entri, tertua dibuang).
+        let servedFromCache = false
+        if (resp.status === 304 && cachedForUrl) {
+          resp = {
+            status: cachedForUrl.status,
+            headers: { ...resp.headers, "content-type": cachedForUrl.contentType },
+            body: cachedForUrl.body,
+            truncated: false,
+          }
+          servedFromCache = true
+        } else if (resp.status === 200 && !resp.truncated) {
+          const etag = resp.headers.etag
+          const lastModified = resp.headers["last-modified"]
+          if (typeof etag === "string" || typeof lastModified === "string") {
+            if (state.validators.size >= 200) {
+              const oldest = state.validators.keys().next().value
+              if (oldest) state.validators.delete(oldest)
+            }
+            state.validators.set(url.href, {
+              ...(typeof etag === "string" ? { etag } : {}),
+              ...(typeof lastModified === "string" ? { lastModified } : {}),
+              body: resp.body,
+              contentType: String(resp.headers["content-type"] ?? ""),
+              status: resp.status,
+            })
+          }
+        }
         // Simpan cookie dari respons untuk request berikutnya (jar sesi).
         const setCookies = resp.headers["set-cookie"]
         if (setCookies?.length) {
@@ -362,6 +453,7 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
           redirects,
           durationMs: Date.now() - startedAt,
           attemptMs: [...attemptTimes, attemptElapsed],
+          ...(servedFromCache ? { cached: true } : {}),
         }
       }
       attemptTimes.push(attemptElapsed)

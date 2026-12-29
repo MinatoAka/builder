@@ -1189,6 +1189,7 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
 
   test("builder_webfetch: retry 503, redirect, cookie jar sesi, rate-limit, cap byte", async () => {
     const { default: http } = await import("node:http")
+    const { gzipSync } = await import("node:zlib")
     let flakyHits = 0
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1")
@@ -1228,6 +1229,21 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
         res.end("x".repeat(10000))
         return
       }
+      if (url.pathname === "/gz") {
+        res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" })
+        res.end(gzipSync("halo gzip"))
+        return
+      }
+      if (url.pathname === "/etag") {
+        if (req.headers["if-none-match"] === '"v1"') {
+          res.writeHead(304, { etag: '"v1"' })
+          res.end()
+          return
+        }
+        res.writeHead(200, { "content-type": "text/plain", etag: '"v1"' })
+        res.end("isi etag")
+        return
+      }
       res.writeHead(404)
       res.end("tidak ada")
     })
@@ -1265,6 +1281,18 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(big.parsed.truncated, true)
       assert.ok(big.parsed.text.length <= 1024)
 
+      const gz = await call("builder_webfetch", { url: `${base}/gz` })
+      assert.equal(gz.parsed.ok, true, JSON.stringify(gz.parsed))
+      assert.equal(gz.parsed.text, "halo gzip")
+
+      const etag1 = await call("builder_webfetch", { url: `${base}/etag` })
+      assert.equal(etag1.parsed.text, "isi etag")
+      assert.notEqual(etag1.parsed.cached, true)
+      const etag2 = await call("builder_webfetch", { url: `${base}/etag` })
+      assert.equal(etag2.parsed.ok, true, JSON.stringify(etag2.parsed))
+      assert.equal(etag2.parsed.text, "isi etag")
+      assert.equal(etag2.parsed.cached, true)
+
       const cred = await call("builder_webfetch", { url: "https://user:pass@example.com/x" })
       assert.equal(cred.parsed.ok, false)
       assert.match(cred.parsed.error, /berkredensial/)
@@ -1280,6 +1308,29 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(post.parsed.ok, false)
       assert.match(post.parsed.error, /hanya GET/)
       assert.equal(await call("builder_webfetch", { url: `${base}/flaky`, method: "POST", retries: 3 }).then((r) => r.parsed.ok), false)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("builder_webfetch keep-alive: dua fetch berurutan satu origin memakai satu koneksi", async () => {
+    const { default: http } = await import("node:http")
+    let connections = 0
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.end("halo")
+    })
+    server.on("connection", () => {
+      connections++
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    try {
+      const { call } = await loadPlugin(tempRoot())
+      const a = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/hello` })
+      const b = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/hello` })
+      assert.equal(a.parsed.ok, true, JSON.stringify(a.parsed))
+      assert.equal(b.parsed.ok, true, JSON.stringify(b.parsed))
+      assert.equal(connections, 1)
     } finally {
       server.close()
     }
