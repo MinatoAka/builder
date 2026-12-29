@@ -21,6 +21,10 @@ keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
 webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
 kecil `{ok, ...}` — bukan log mentah yang menguap jadi token.
 
+![Demo output builder_web_studio: JSON dengan state_line "△ issues — 6 gagal" dan grammar ● running / ○ stopped / ● pass](docs/assets/builder-studio-demo.png)
+
+*Ilustrasi output nyata grammar `state_line` — screenshot capture asli via `builder_screenshot` (Chrome headless lokal, tanpa layanan gambar AI).*
+
 ## Auto-hide per grup
 
 Hanya 10 tool inti yang selalu tampil (`write_file`, `preview`,
@@ -147,6 +151,7 @@ Catatan rilis ke depan memakai heading `Added / Changed / Fixed` (Keep-a-Changel
 ### Added
 - `tuiStateLine` di `src/tui.ts`: lima state TUI ber-glif+kata — `✗ error`, `○ stopped`, `△ empty`, `△ timeout`, `● running` — sebagai field `state_line` hasil `builder_tui_capture` / `builder_tui_keys`.
 - `state_line` hasil sukses `builder_tui_studio` (`● pass` / `△ issues`).
+- Screenshot demo README (`docs/assets/builder-studio-demo.png`) — capture asli via `builder_screenshot` lokal (Chrome headless), bukan gambar AI.
 
 ### Changed
 - `builder_web_studio` / `builder_apk_studio` kini melaporkan `state_line` (`● pass — semua audit web lolos`, `△ issues — N gagal (lihat field errors)`, APK sepadan) — konsisten dengan studio lain, field lama tidak berubah.
