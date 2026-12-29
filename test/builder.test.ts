@@ -53,12 +53,12 @@ async function freePort(): Promise<number> {
   })
 }
 
-async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
+async function loadPlugin(root: string, options: Record<string, unknown> = {}, sharedStorage?: Map<string, unknown>) {
   const defs = new Map<string, any>()
   const commands = new Map<string, any>()
   let namespace: any
   const hooks: Record<string, any> = {}
-  const storageData = new Map<string, unknown>()
+  const storageData = sharedStorage ?? new Map<string, unknown>()
   const ctx: any = {
     options,
     location: { directory: root, project: { canonical: root } },
@@ -127,6 +127,7 @@ describe("auto-hide per grup (context hook)", () => {
       builder_clean: {},
       builder_tui_capture: {},
       builder_bench: {},
+      builder_test_cmd: {},
       read: {},
     },
     messages: [{ role: "user", content: [{ type: "text", text }] }],
@@ -237,6 +238,11 @@ describe("auto-hide per grup (context hook)", () => {
     assert.deepEqual(detectBuilderGroups("scan kode ini"), ["audit"])
     assert.deepEqual(detectBuilderGroups("cek test suite"), ["test"])
     assert.deepEqual(detectBuilderGroups("tes sekarang"), ["test"])
+    // Frasa alami Indonesia: klitik -nya dan frasa nomina tanpa kata kerja.
+    assert.deepEqual(detectBuilderGroups("jalankan tesnya sekarang"), ["test"])
+    assert.deepEqual(detectBuilderGroups("semua test harus lulus ya"), ["test"])
+    assert.deepEqual(detectBuilderGroups("tes semuanya sudah jalan?"), ["test"])
+    assert.deepEqual(detectBuilderGroups("tulis dokumentasi testing framework ini"), [])
     assert.deepEqual(detectBuilderGroups("cek kecepatan fungsi ini"), ["bench"])
     assert.deepEqual(detectBuilderGroups("kosongkan dist"), ["clean"])
     assert.deepEqual(detectBuilderGroups("cek tampilan terminal ini"), ["tui"])
@@ -264,6 +270,7 @@ describe("auto-hide per grup (context hook)", () => {
     assert.ok(on.tools.builder_clean)
     assert.ok(on.tools.builder_tui_capture)
     assert.ok(on.tools.builder_bench)
+    assert.ok(on.tools.builder_test_cmd)
 
     await commands.get("builder-off").execute({ sessionID: "big1", prompt: { text: "" }, delivery: undefined })
     const off: any = mkEvent("big1", "coding biasa")
@@ -272,6 +279,21 @@ describe("auto-hide per grup (context hook)", () => {
     assert.equal(off.tools.builder_clean, undefined)
     assert.equal(off.tools.builder_tui_capture, undefined)
     assert.equal(off.tools.builder_bench, undefined)
+    assert.equal(off.tools.builder_test_cmd, undefined)
+  })
+
+  test("grup test ter-restore dari storage pasca-restart (instance plugin baru, storage sama)", async () => {
+    const shared = new Map<string, unknown>()
+    const root = tempRoot()
+    const first = await loadPlugin(root, {}, shared)
+    const ev1: any = mkEvent("sesi-restart", "jalankan semua test sekarang")
+    await first.hooks.context(ev1)
+    assert.ok(ev1.tools.builder_test_cmd, "grup test aktif di instance pertama")
+    // Simulasi restart server: instance baru tanpa memori grup, storage sama.
+    const second = await loadPlugin(root, {}, shared)
+    const ev2: any = mkEvent("sesi-restart", "tambahkan fitur login baru")
+    await second.hooks.context(ev2)
+    assert.ok(ev2.tools.builder_test_cmd, "grup test harus ter-restore dari storage, bukan hilang sampai kata test disebut lagi")
   })
 })
 

@@ -778,3 +778,27 @@ Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 105654.916158); s
   sungguhan.
 
 Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 62358.57107); suite slow (BUILDER_TEST_SLOW=1): tests 47, suites 1, pass 47, fail 0 (duration_ms 177624.720193); typecheck bersih.
+
+## v0.32.3 — grup test hilang dari BUILDER_GROUPS + state_line lengkap
+
+- Perbaikan: daftar `BUILDER_GROUPS` (jalur restore storage +
+  `/builder-on`/`/builder-off`) tidak memuat grup `test`, sehingga
+  `builder_test_cmd` hilang lagi setiap restart server sampai kata
+  test disebut ulang, dan tidak ikut sakelar manual. Bug
+  direproduksi: test restore baru gagal pada kode lama, lolos
+  sesudah fix (grup `test` ditambahkan + komentar invariant).
+- `TEST_INTENT` mengenal frasa alami Indonesia: klitik `-nya`
+  ("jalankan tesnya"), frasa nomina tanpa kata kerja ("semua test
+  harus lulus", "tes semuanya") — grup test hanya satu tool, biaya
+  false-positive-nya kecil. Negasi tetap dibuang sebelum deteksi.
+- Termasuk perubahan `state_line` pada hasil sukses bench,
+  bench_compare, worktree (create/list/remove), build_web, dan
+  build_apk yang ter-commit sebelum bump ini — kini grammar status
+  glif+status seragam di semua jalur capture/build/bench.
+- Test baru (1): restore grup test dari storage bersama pada
+  instance plugin baru (simulasi restart) + asersi
+  `builder_test_cmd` pada `/builder-on`/`/builder-off` dan
+  `detectBuilderGroups` frasa alami.
+
+Suite cepat: tests 96, suites 22, pass 96, fail 0 (duration_ms
+55872.459093 lokal); typecheck bersih. Suite slow hanya via CI.

@@ -153,7 +153,7 @@ const TUI_INTENT =
 const BENCH_INTENT =
   /\b(bench\w*|benchmark|backtest|sweep|bandingkan\s+(performa|kecepatan)|ukur\s+(performa|kecepatan|kinerja)|profiling|pprof)\b|\b(cek|check|ukur|measure|lihat|look\sat|bandingkan|compare)\s+[^.?\n]{0,30}\b(kecepatan|performa|performance|kinerja|speed)\b/i
 const TEST_INTENT =
-  /\b((jalankan|run|execute|exec|terapkan|cek|periksa|verifikasi|mulai)\s+(the\s+)?(tests?|tes|typecheck|tsc|go\s+vet|pytest|suite|pengujian)|typecheck|tipe\s*check|go\s+vet|pytest\b|npm\s+test|go\s+test)\b|\b(cek|check|periksa|jalankan|run|verifikasi)\b[^.?\n]{0,30}\b(tests?|tes|pengujian|suite)\b|\b(jalankan\s+)?(tes|tests?)\s+(sekarang|now)\b/i
+  /\b((jalankan|run|execute|exec|terapkan|cek|periksa|verifikasi|mulai)\s+(the\s+)?(tests?(?:nya)?|tes(?:nya)?|typecheck|tsc|go\s+vet|pytest|suite|pengujian)|typecheck|tipe\s*check|go\s+vet|pytest\b|npm\s+test|go\s+test)\b|\b(cek|check|periksa|jalankan|run|verifikasi)\b[^.?\n]{0,30}\b(tests?(?:nya)?|tes(?:nya)?|pengujian|suite)\b|\b(semua|semuanya|seluruh)\s+(tests?|tes|suite)\b|\b(tests?(?:nya)?|tes(?:nya)?)\s+(semua|semuanya)\b|\b(jalankan\s+)?(tes(?:nya)?|tests?(?:nya)?)\s+(sekarang|now)\b/i
 
 export function detectBuilderGroups(text: string): BuilderGroup[] {
   const unnegated = text
@@ -3296,10 +3296,13 @@ export default Plugin.define({
 
     const tools = buildTools(state)
 
-    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean/tui/bench
-    // disembunyikan dari request sampai niatnya terdeteksi untuk sesi
-    // itu (sticky), forceOn, atau autoHide dimatikan di config.
-    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean", "tui", "bench"]
+    // Auto-hide per grup: tool inti selalu tampil; build/audit/clean/tui/
+    // bench/test disembunyikan dari request sampai niatnya terdeteksi untuk sesi
+    // itu (sticky), forceOn, atau autoHide dimatikan di config. Daftar grup di
+    // sini HARUS memuat semua kunci BUILDER_GROUP_TOOLS — grup yang hilang dari
+    // daftar ini tidak pernah ter-restore dari storage pasca-restart server dan
+    // tidak ikut /builder-on maupun /builder-off.
+    const BUILDER_GROUPS: BuilderGroup[] = ["build", "audit", "clean", "tui", "bench", "test"]
     const setGroupActive = async (sessionID: string, group: BuilderGroup) => {
       if (!state.activeGroups.has(sessionID)) {
         state.activeGroups.set(sessionID, new Set())
