@@ -794,7 +794,7 @@ describe("level 3: build_web / build_apk", () => {
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", scripts: { build: "node build.mjs" } }))
     const { call } = await loadPlugin(root)
     const { parsed } = await call("builder_build_web", {})
-    assert.deepEqual(parsed, { ok: true, dir: "dist/" })
+    assert.deepEqual(parsed, { ok: true, dir: "dist/", state_line: "● running — sesi hidup dan layar terisi" })
     assert.equal(fs.readFileSync(path.join(root, "dist/index.html"), "utf8"), "ok")
   })
 
@@ -837,9 +837,9 @@ describe("level 3: build_web / build_apk", () => {
     try {
       const { call } = await loadPlugin(root)
       const dbg = (await call("builder_build_apk", {})).parsed
-      assert.deepEqual(dbg, { ok: true, apk: "build/app/outputs/flutter-apk/app-debug.apk" })
+      assert.deepEqual(dbg, { ok: true, apk: "build/app/outputs/flutter-apk/app-debug.apk", state_line: "● running — sesi hidup dan layar terisi" })
       const rel = (await call("builder_build_apk", { type: "release" })).parsed
-      assert.deepEqual(rel, { ok: true, apk: "build/app/outputs/flutter-apk/app-release.apk" })
+      assert.deepEqual(rel, { ok: true, apk: "build/app/outputs/flutter-apk/app-release.apk", state_line: "● running — sesi hidup dan layar terisi" })
     } finally {
       process.env.PATH = prevPath
     }

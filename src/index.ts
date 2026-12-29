@@ -641,7 +641,7 @@ function buildTools(state: State) {
         error: "build selesai tanpa error, tapi tidak ada direktori output yang ditemukan (dist/build/out/.output)",
       })
     }
-    return jsonResult({ ok: true, dir: `${dir}/` }, { script: cmd.script })
+    return jsonResult({ ok: true, dir: `${dir}/`, state_line: tuiStateLine({ ok: true, screen: `build web selesai: ${dir}/` }) }, { script: cmd.script })
   }
 
   const buildApk = async (input: any, ctx: any) => {
@@ -695,7 +695,7 @@ function buildTools(state: State) {
         error: "build selesai tanpa error, tapi tidak ada file .apk yang ditemukan di folder build/",
       })
     }
-    return jsonResult({ ok: true, apk }, { via: cmd.via, type })
+    return jsonResult({ ok: true, apk, state_line: tuiStateLine({ ok: true, screen: `build APK selesai: ${apk}` }) }, { via: cmd.via, type })
   }
 
   const checkPainterTool = async (input: any) => {
@@ -2610,6 +2610,7 @@ function buildTools(state: State) {
         noisy_benchmarks: rows.filter((r) => r.noisy).map((r) => r.benchmark),
         primary_metric: "allocs_per_op (deterministic) — gate before/after claims on allocations; treat median ns/op with its cv/noisy flag",
       },
+      state_line: tuiStateLine({ ok: true, screen: `${rows.length} benchmark result(s)` }),
     })
   }
 
@@ -2710,6 +2711,7 @@ function buildTools(state: State) {
         ...(head.memTop ? { pprof_mem_top: head.memTop } : {}),
         ...(pprofErrors.length ? { pprof_errors: pprofErrors } : {}),
         gate: "regression = median allocs/op naik (deterministik); ns/op hanya informatif dengan cv/noisy",
+        state_line: tuiStateLine({ ok: true, screen: `${comparisons.length} benchmark comparison(s)` }),
       })
     } finally {
       await cleanupWorktrees()
@@ -3030,7 +3032,13 @@ function buildTools(state: State) {
     if (action === "list") {
       const r = await gitRun(mainRoot, ["worktree", "list", "--porcelain"])
       if (r.spawnError || r.code !== 0) return jsonResult({ ok: false, error: `git worktree list gagal${r.spawnError ? ` (${r.spawnError})` : ""}` })
-      return jsonResult({ ok: true, main: mainRoot, worktrees: parseList(r.output) })
+      const worktrees = parseList(r.output)
+      return jsonResult({
+        ok: true,
+        main: mainRoot,
+        worktrees,
+        state_line: tuiStateLine({ ok: true, screen: `${worktrees.length} worktree terdaftar` }),
+      })
     }
     const name = strIn(input?.name)
     if (!/^[a-z0-9][a-z0-9_-]{0,40}$/.test(name)) {
@@ -3048,7 +3056,15 @@ function buildTools(state: State) {
         const tail = r.output.trim().split("\n").filter(Boolean).slice(-2).join(" | ").slice(0, 250)
         return jsonResult({ ok: false, error: `git worktree add gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""}` })
       }
-      return jsonResult({ ok: true, action: "create", name, path: target, ref, main: mainRoot })
+      return jsonResult({
+        ok: true,
+        action: "create",
+        name,
+        path: target,
+        ref,
+        main: mainRoot,
+        state_line: tuiStateLine({ ok: true, screen: "worktree created" }),
+      })
     }
     if (action === "remove") {
       const listRun = await gitRun(mainRoot, ["worktree", "list", "--porcelain"])
@@ -3065,7 +3081,14 @@ function buildTools(state: State) {
           error: `git worktree remove gagal${r.spawnError ? ` (${r.spawnError})` : ` (exit ${r.code})`}${tail ? ` — ${tail}` : ""} — bila worktree kotor, ulangi dengan force:true`,
         })
       }
-      return jsonResult({ ok: true, action: "remove", name, path: target, main: mainRoot })
+      return jsonResult({
+        ok: true,
+        action: "remove",
+        name,
+        path: target,
+        main: mainRoot,
+        state_line: tuiStateLine({ ok: true, screen: "worktree removed" }),
+      })
     }
     return jsonResult({ ok: false, error: 'action harus "create", "list", atau "remove"' })
   }
