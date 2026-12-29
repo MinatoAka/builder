@@ -8,7 +8,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 import { ErrorStore, cleanAnsi, parseErrors, type BuilderError } from "./errors.ts"
-import { resolveInsideProject } from "./paths.ts"
+import { resolveInsideProject, resolveProjectDir } from "./paths.ts"
 import { isCheckableFile, checkSyntax } from "./syntax.ts"
 import { detectPackageManager, ensurePreview, findScriptCommand, probe, stopPreview, type PreviewState } from "./preview.ts"
 import {
@@ -103,6 +103,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_set_theme",
   "builder_worktree",
   "builder_webfetch",
+  "builder_agents_scaffold",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -3093,6 +3094,98 @@ function buildTools(state: State) {
     return jsonResult({ ok: false, error: 'action harus "create", "list", atau "remove"' })
   }
 
+  // Tanam AGENTS.md pemetaan tugas→tool per proyek: deteksi stack dari
+  // marker file, tulis aturan lokal-mesin, dan pastikan /AGENTS.md masuk
+  // .gitignore proyek itu. Menolak menimpa AGENTS.md yang ada tanpa force.
+  const agentsScaffoldTool = async (input: any) => {
+    const resolved = resolveProjectDir(root, typeof input?.path === "string" ? input.path : "")
+    if (!resolved.ok) return jsonResult({ ok: false, path: "", error: resolved.error })
+    const dirAbs = resolved.abs
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(dirAbs)
+    } catch {
+      return jsonResult({ ok: false, path: "", error: `direktori tidak ditemukan: ${resolved.rel || "."}` })
+    }
+    if (!stat.isDirectory()) return jsonResult({ ok: false, path: "", error: `bukan direktori: ${resolved.rel}` })
+    const agentsAbs = path.join(dirAbs, "AGENTS.md")
+    const agentsRel = resolved.rel ? `${resolved.rel}/AGENTS.md` : "AGENTS.md"
+    if (fs.existsSync(agentsAbs) && input?.force !== true) {
+      return jsonResult({ ok: false, path: agentsRel, error: `AGENTS.md sudah ada: ${agentsRel} — pakai force:true untuk menimpa` })
+    }
+    const has = (name: string) => fs.existsSync(path.join(dirAbs, name))
+    const stacks: string[] = []
+    const stackLines: string[] = []
+    if (has("go.mod")) {
+      stacks.push("Go")
+      stackLines.push("- **Test terarah Go** (`go test ./paket -run …`) dan **go vet** → `builder_test_cmd`; **suite penuh** (`go test ./...`) hanya via CI (`deployer_ci_status`/`deployer_ci_wait`), lokal hanya untuk angka docs detached ke log.")
+      stackLines.push("- **Benchmark Go** → `builder_bench`/`builder_bench_cmd`, bukan `go test -bench` mentah berulang.")
+    }
+    if (has("Cargo.toml")) {
+      stacks.push("Rust")
+      stackLines.push("- **Test terarah Rust** (`cargo test <nama>`) dan **clippy** → `builder_test_cmd` (argv eksplisit); **suite penuh** (`cargo test --workspace`) hanya via CI, lokal hanya untuk angka docs detached ke log.")
+    }
+    if (has("package.json")) {
+      const ts = has("tsconfig.json") ? "TypeScript" : "Node"
+      stacks.push(ts)
+      stackLines.push(`- **Test/typecheck ${ts}** → ` + "`builder_test_cmd`" + ` (kind typecheck untuk tsc); **suite penuh** hanya via CI, lokal hanya untuk angka docs detached ke log.`)
+    }
+    if (has("pyproject.toml") || has("requirements.txt")) {
+      stacks.push("Python")
+      stackLines.push("- **Test Python terarah** (`pytest <path> -k …`) → `builder_test_cmd`; suite penuh hanya via CI.")
+    }
+    const content = [
+      "# Aturan Proyek (lokal-mesin, di-ignore git)",
+      "",
+      "Aturan global (`~/.config/opencode/AGENTS.md`) dan workspace induk tetap",
+      "berlaku penuh; file ini memuat pemetaan tugas → tool khusus proyek ini",
+      `(stack terdeteksi: ${stacks.length ? stacks.join(", ") : "umum — sesuaikan manual"}).`,
+      "",
+      "## Pemetaan tugas → tool (wajib)",
+      "",
+      "- **Baca/explore** → tool `read`, `grep`, `glob`. Dilarang `cat`/`head`/`tail`/`sed -n`/skrip python pembaca file di shell.",
+      "- **Ubah file** → tool `edit`/`write`. Dilarang `sed -i`/redirect penimpa shell.",
+      ...stackLines,
+      "- **Review/audit** → tools `reviewer_*` via execute.",
+      "- **Rilis** → alur deployer (`check_release` → bump versi → `package` → `github_release` → verifikasi CI); manual `git tag` + `gh release create` hanya bila pemilik meminta eksplisit.",
+      "- **Memori sesi** → `memory_record`/`memory_recall`/`memory_handoff`; bug tool dicatat ke memory global.",
+      "",
+      "## Bentuk shell",
+      "",
+      "Satu perintah per panggilan (tanpa rantai `&&`/`;`), pakai parameter `workdir`.",
+      "Baris `△ disiplin:` berarti pola di atas terdeteksi — perbaiki cara berikutnya.",
+      "",
+    ].join("\n")
+    try {
+      fs.writeFileSync(agentsAbs, content, "utf8")
+    } catch (err) {
+      return jsonResult({ ok: false, path: agentsRel, error: `gagal menulis AGENTS.md: ${(err as Error).message}` })
+    }
+    const gitignoreAbs = path.join(dirAbs, ".gitignore")
+    let gitignore: "created" | "updated" | "already" = "already"
+    try {
+      if (!fs.existsSync(gitignoreAbs)) {
+        fs.writeFileSync(gitignoreAbs, "/AGENTS.md\n", "utf8")
+        gitignore = "created"
+      } else {
+        const cur = fs.readFileSync(gitignoreAbs, "utf8")
+        if (!cur.split("\n").some((l) => l.trim() === "/AGENTS.md" || l.trim() === "AGENTS.md")) {
+          fs.writeFileSync(gitignoreAbs, cur.endsWith("\n") ? `${cur}/AGENTS.md\n` : `${cur}\n/AGENTS.md\n`, "utf8")
+          gitignore = "updated"
+        }
+      }
+    } catch {
+      gitignore = "already"
+    }
+    return jsonResult({
+      ok: true,
+      path: agentsRel,
+      stacks,
+      gitignore,
+      state_line: tuiStateLine({ ok: true, screen: `AGENTS.md tertanam (${stacks.join(", ") || "umum"})` }),
+    })
+  }
+
   const webfetchState = createFetchState()
 
   const webfetchTool = async (input: any, ctx: any) => {
@@ -3265,7 +3358,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool, agentsScaffold: agentsScaffoldTool,
   }
 }
 
@@ -4760,6 +4853,34 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.worktree,
+      })
+      editor.add({
+        name: "agents_scaffold",
+        description:
+          "Plant a project-local AGENTS.md mapping tasks to tools: detects the stack from marker files (go.mod/Cargo.toml/package.json/pyproject.toml), writes the mapping (read/edit tools, builder_test_cmd for targeted tests, CI for full suites, reviewer_/deployer_/memory_ flows), refuses to overwrite an existing AGENTS.md unless force:true, and ensures /AGENTS.md is in the project's .gitignore. Idempotent gitignore handling; read-only detection first, one file written.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Project-relative target directory (default: project root)" },
+            force: { type: "boolean", description: "Overwrite an existing AGENTS.md (default false)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            path: { type: "string" },
+            stacks: { type: "array", items: { type: "string" } },
+            gitignore: { type: "string" },
+            state_line: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.agentsScaffold,
       })
     })
 

@@ -377,11 +377,12 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("empat puluh satu tool terdaftar dengan nama builder_*", async () => {
+  test("empat puluh dua tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "builder_agents_scaffold",
         "builder_apk_studio",
         "builder_audit_accessibility",
         "builder_audit_apk",
@@ -425,6 +426,45 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_ws_probe",
       ],
     )
+  })
+
+  test("agents_scaffold: deteksi stack Go+TS, tulis AGENTS.md, gitignore dibuat; kedua tanpa force ditolak", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "go.mod"), "module contoh\n\ngo 1.27\n")
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "c" }))
+    fs.writeFileSync(path.join(root, "tsconfig.json"), "{}\n")
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_agents_scaffold", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.deepEqual(parsed.stacks, ["Go", "TypeScript"])
+    assert.equal(parsed.gitignore, "created")
+    assert.match(parsed.state_line, /● running/)
+    const content = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8")
+    assert.match(content, /builder_test_cmd/)
+    assert.match(content, /stack terdeteksi: Go, TypeScript/)
+    assert.equal(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), "/AGENTS.md\n")
+    // Kedua tanpa force: ditolak, file tidak berubah.
+    const again = await call("builder_agents_scaffold", {})
+    assert.equal(again.parsed.ok, false)
+    assert.match(again.parsed.error, /sudah ada/)
+    // .gitignore yang sudah punya baris AGENTS tidak diduplikasi.
+    const forced = await call("builder_agents_scaffold", { force: true })
+    assert.equal(forced.parsed.ok, true)
+    assert.equal(forced.parsed.gitignore, "already")
+    assert.equal(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), "/AGENTS.md\n")
+  })
+
+  test("agents_scaffold: subdirektori proyek + path di luar proyek ditolak", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "svc"), { recursive: true })
+    fs.writeFileSync(path.join(root, "svc", "Cargo.toml"), "[package]\nname='s'\n")
+    const { call } = await loadPlugin(root)
+    const sub = await call("builder_agents_scaffold", { path: "svc" })
+    assert.equal(sub.parsed.ok, true, JSON.stringify(sub.parsed))
+    assert.deepEqual(sub.parsed.stacks, ["Rust"])
+    assert.equal(sub.parsed.path, "svc/AGENTS.md")
+    const outside = await call("builder_agents_scaffold", { path: "../luar" })
+    assert.equal(outside.parsed.ok, false)
   })
 
   test("write valid menulis file dan balas {ok,path}", async () => {

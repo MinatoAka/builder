@@ -802,3 +802,21 @@ Suite cepat: tests 95, suites 22, pass 95, fail 0 (duration_ms 62358.57107); sui
 
 Suite cepat: tests 96, suites 22, pass 96, fail 0 (duration_ms
 55872.459093 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.0 — builder_agents_scaffold (tanam AGENTS.md per proyek)
+
+- Tool inti baru `builder_agents_scaffold`: deteksi stack proyek dari
+  marker (go.mod/Cargo.toml/package.json±tsconfig/pyproject|requirements),
+  tulis `AGENTS.md` pemetaan tugas→tool sesuai stack (baca→read,
+  ubah→edit/write, test terarah→builder_test_cmd, suite penuh→CI,
+  bench→builder_bench*, review→reviewer_*, rilis→deployer_*), tolak
+  timpa file yang ada tanpa `force:true`, dan pastikan `/AGENTS.md`
+  masuk `.gitignore` target (dibuat bila belum ada, tidak diduplikasi).
+  Target subdirektori proyek didukung; path di luar proyek ditolak.
+  Tool terdaftar kini 42.
+- Test baru (2): scaffold multi-stack (Go+TypeScript) + penolakan
+  timpa & idempotensi gitignore; subdirektori Rust + path luar proyek
+  ditolak. Daftar tool terdaftar diperbarui 41 → 42.
+
+Suite cepat: tests 98, suites 22, pass 98, fail 0 (duration_ms
+56781.660239 lokal); typecheck bersih. Suite slow hanya via CI.
