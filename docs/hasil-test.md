@@ -820,3 +820,19 @@ Suite cepat: tests 96, suites 22, pass 96, fail 0 (duration_ms
 
 Suite cepat: tests 98, suites 22, pass 98, fail 0 (duration_ms
 56781.660239 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.1 — capture scrollback tmux pada builder_tui_capture
+
+- Opsi baru `scrollbackLines` (0-10000, default 0) pada
+  `builder_tui_capture`: capture final menyertakan riwayat pane di
+  atas area terlihat (`capture-pane -S -N`) sehingga output TUI
+  panjang yang sudah ter-scroll tidak hilang dari hasil.
+  Polling/`waitFor` tetap pane terlihat (murah dan stabil);
+  scrollback diambil sekali pada capture final, sebelum `stop`.
+  Warna (`-e`) dan pemotongan layar yang ada tidak berubah.
+- Test baru (1): `captureTuiSession` dengan tmux palsu di PATH —
+  argumen `-S -250` hanya terpasang bila diminta, layar tetap
+  dikembalikan utuh.
+
+Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
+49046.273732 lokal); typecheck bersih. Suite slow hanya via CI.

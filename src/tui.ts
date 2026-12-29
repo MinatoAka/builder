@@ -780,10 +780,22 @@ export async function captureTuiSession(
   root: string,
   signal?: AbortSignal,
   color = false,
+  opts?: { scrollbackLines?: number },
 ): Promise<{ ok: true; screen: string } | { ok: false; error: string }> {
   await sweepExpiredTuiSessions()
   // -e menyertakan escape sequence warna/style di hasil capture.
-  const args = color ? ["capture-pane", "-t", session, "-p", "-e", "-J"] : ["capture-pane", "-t", session, "-p", "-J"]
+  // scrollbackLines>0 menyertakan riwayat di atas pane terlihat (-S -N):
+  // output TUI panjang yang sudah ter-scroll tidak hilang dari capture.
+  const scrollback = opts?.scrollbackLines && Number.isFinite(opts.scrollbackLines) ? Math.min(10000, Math.max(0, Math.round(opts.scrollbackLines))) : 0
+  const args = [
+    "capture-pane",
+    "-t",
+    session,
+    "-p",
+    ...(color ? ["-e"] : []),
+    "-J",
+    ...(scrollback > 0 ? ["-S", `-${scrollback}`] : []),
+  ]
   const r = await tmux(args, root, signal)
   if (r.spawnError) return { ok: false, error: `gagal menjalankan tmux: ${r.spawnError}` }
   if (r.aborted) return { ok: false, error: "dibatalkan" }

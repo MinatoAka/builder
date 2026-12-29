@@ -1254,6 +1254,7 @@ function buildTools(state: State) {
       adaptive: input?.adaptive === true,
       maxPollMs: clampInt(input?.maxPollMs, 1000, 50, 5000),
     }
+    const scrollbackLines = clampInt(input?.scrollbackLines, 0, 0, 10000) ?? 0
     if (cols === undefined || rows === undefined || waitMs === undefined) {
       return jsonResult({ ok: false, session: "", screen: "", error: "cols harus int 20-300, rows int 10-100, waitMs int 100-30000" })
     }
@@ -1398,7 +1399,14 @@ function buildTools(state: State) {
       discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
     }
-    const screen = color ? stripAnsi(waited.screen) : waited.screen
+    // Polling tetap pane terlihat (murah & stabil); scrollback hanya
+    // diambil sekali pada capture final bila diminta.
+    let finalScreen = waited.screen
+    if (scrollbackLines > 0) {
+      const cap = await captureTuiSession(session, root, ctx?.signal, color, { scrollbackLines })
+      if (cap.ok) finalScreen = cap.screen
+    }
+    const screen = color ? stripAnsi(finalScreen) : finalScreen
     let stopped = false
     let sandboxChanged: string[] | undefined
     if (input?.stop === true) {
@@ -1415,7 +1423,7 @@ function buildTools(state: State) {
       rows: dims.rows,
       lines: screen.split("\n").length,
       screen: out.screen,
-      ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
+      ...(color ? { screen_ansi: finalScreen.slice(0, 40000) } : {}),
       ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
       ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
       ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
@@ -4081,6 +4089,7 @@ export default Plugin.define({
             waitFor: { type: "string", description: "Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false" },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
+            scrollbackLines: { type: "integer", minimum: 0, maximum: 10000, description: "Also capture this many history lines above the visible pane on the final capture (default 0 = visible pane only; polling/waitFor stays on the visible pane)" },
             env: { type: "object", additionalProperties: { type: "string" }, description: "Extra environment variables for the pane process, e.g. {\"TERM\":\"xterm-256color\",\"NO_COLOR\":\"1\"} to force color-profile fallbacks deterministically" },
             sandbox: { type: "boolean", description: "Run in a temp-dir sandbox with copied config files so the app cannot modify real project files (uses latest dist binary, or builds once into the sandbox for Go projects)" },
             sandboxFiles: { type: "array", items: { type: "string" }, description: "Project-relative files/dirs to copy into the sandbox (implies sandbox; default config.json + JS manifests when present)" },

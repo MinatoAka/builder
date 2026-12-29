@@ -24,7 +24,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, stripAnsi, tuiSlopMetrics } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, stripAnsi, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -465,6 +465,34 @@ describe("plugin wiring + builder_write_file", () => {
     assert.equal(sub.parsed.path, "svc/AGENTS.md")
     const outside = await call("builder_agents_scaffold", { path: "../luar" })
     assert.equal(outside.parsed.ok, false)
+  })
+
+  test("captureTuiSession scrollback: -S -N terpasang hanya bila diminta (tmux palsu)", async () => {
+    const root = tempRoot()
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const argsFile = path.join(root, "tmux-args.txt")
+    fs.writeFileSync(
+      path.join(binDir, "tmux"),
+      `#!/bin/sh\nprintf '%s\n' "$@" > '${argsFile}'\nif [ "$1" = "has-session" ]; then exit 1; fi\nprintf 'layar-atas\nlayar-bawah\n'\n`,
+    )
+    fs.chmodSync(path.join(binDir, "tmux"), 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const plain = await captureTuiSession("sesi-uji", root)
+      assert.equal(plain.ok, true, JSON.stringify(plain))
+      let args = fs.readFileSync(argsFile, "utf8")
+      assert.ok(!args.includes("-S"), args)
+      const scrolled = await captureTuiSession("sesi-uji", root, undefined, false, { scrollbackLines: 250 })
+      assert.equal(scrolled.ok, true, JSON.stringify(scrolled))
+      if (scrolled.ok) assert.equal(scrolled.screen, "layar-atas\nlayar-bawah")
+      args = fs.readFileSync(argsFile, "utf8")
+      assert.ok(args.includes("-S"), args)
+      assert.ok(args.includes("-250"), args)
+    } finally {
+      process.env.PATH = prevPath
+    }
   })
 
   test("write valid menulis file dan balas {ok,path}", async () => {
