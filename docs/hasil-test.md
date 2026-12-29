@@ -860,3 +860,23 @@ Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 
 Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 78110.47997 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.3 — ekstraksi konten bertahap + pengukuran pada webfetch
+
+- `extractMainHtml` kini melebar bertahap: article substansial
+  (>=120 char teks) → main → blok section/div terbesar yang
+  substansial → halaman penuh terbersih. Elemen tersembunyi
+  (`hidden`, `aria-hidden="true"`, `display:none`,
+  `visibility:hidden`) dibuang sebelum pemilihan sehingga tak bisa
+  menang sebagai kandidat. Nol dependensi baru — pola adopsi dari
+  ekstraktor modern (defuddle/readability) tanpa bundle DOM-nya.
+- Hasil fetch kini menyertakan `extraction_source`,
+  `extraction_chars`, dan `full_chars` untuk respons HTML pada
+  format markdown/text — sinyal terukur untuk keputusan ekstraktor
+  penuh di masa depan.
+- Test slow baru: pelebaran bertahap + hidden (article tersembunyi
+  kalah dari main terlihat, aria-hidden dibuang, blok fallback),
+  dan asersi pengukuran ekstraksi pada rute /page fixture.
+
+Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
+75864.623669 lokal); typecheck bersih. Suite slow hanya via CI.

@@ -65,6 +65,13 @@ export interface WebfetchResult {
   attemptMs: number[]
   /** true bila body dilayani dari cache validator sesi ini (respons 304) */
   cached?: boolean
+  /** Sumber ekstraksi konten utama (article/main/block/full) — hanya
+   *  untuk respons HTML pada format markdown/text. */
+  extractionSource?: ExtractionSource
+  /** Panjang konten hasil ekstraksi (char HTML) vs halaman penuh —
+   *  sinyal terukur untuk memutuskan perlu-tidaknya ekstraktor penuh. */
+  extractionChars?: number
+  fullChars?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -97,19 +104,47 @@ function stripTags(html: string): string {
 }
 
 /**
- * Pilih konten utama: semua blok <article> (atau <main> bila tidak ada
- * article) yang substansial (>= 120 karakter teks). Boilerplate di luar
- * blok itu tidak pernah ikut — ini pemangkasan token yang sebenarnya,
- * bukan sekadar pemformatan ulang. Tanpa kandidat yang layak,
- * kembalikan HTML utuh (perilaku lama).
+ * Buang elemen tersembunyi dari markup sebelum pemilihan konten:
+ * atribut `hidden`, `aria-hidden="true"`, atau style
+ * `display:none`/`visibility:hidden`. Pasangan tag utuh dibuang;
+ * elemen void tak berpasangan dilewati (hilang sendiri di konversi).
  */
-function extractMainHtml(html: string): string {
-  const articles = [...html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/gi)]
-  const mains = articles.length ? [] : [...html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi)]
-  const picked = articles.length ? articles : mains
-  if (!picked.length) return html
-  const joined = picked.map((m) => m[1]).join("\n")
-  return stripTags(joined).length >= 120 ? joined : html
+function stripHiddenElements(html: string): string {
+  return html.replace(/<(\w+)\b[^>]*(?:\saria-hidden\s*=\s*["']true["']|\sstyle\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)|\shidden(?:\s|=|>))[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+}
+
+export type ExtractionSource = "article" | "main" | "block" | "full"
+
+export interface ExtractionResult {
+  content: string
+  source: ExtractionSource
+}
+
+/**
+ * Pilih konten utama dengan pelebaran bertahap: semua <article>
+ * substansial (>= 120 karakter teks), lalu <main>, lalu blok
+ * <section>/<div> terbesar yang substansial, terakhir seluruh
+ * (halaman terbersih-dari-elemen-tersembunyi). Kegagalan memanen
+ * kandidat tidak pernah menghilangkan konten di bawah ambang —
+ * fallback utuh adalah jaring pengamannya.
+ */
+export function extractMainHtml(html: string): ExtractionResult {
+  const clean = stripHiddenElements(html)
+  const pick = (re: RegExp, source: ExtractionSource): ExtractionResult | null => {
+    const joined = [...clean.matchAll(re)].map((m) => m[1]).join("\n")
+    return joined && stripTags(joined).length >= 120 ? { content: joined, source } : null
+  }
+  const fromArticle = pick(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/gi, "article")
+  if (fromArticle) return fromArticle
+  const fromMain = pick(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi, "main")
+  if (fromMain) return fromMain
+  let best: { content: string; chars: number } | null = null
+  for (const m of clean.matchAll(/<(?:section|div)\b[^>]*>([\s\S]*?)<\/(?:section|div)\s*>/gi)) {
+    const chars = stripTags(m[1]).length
+    if (chars >= 120 && (!best || chars > best.chars)) best = { content: m[1], chars }
+  }
+  if (best) return { content: best.content, source: "block" }
+  return { content: clean, source: "full" }
 }
 
 /**
@@ -117,15 +152,16 @@ function extractMainHtml(html: string): string {
  * Bukan pengganti Readability penuh, tetapi boilerplate
  * (nav/header/footer/aside/form/svg) dibuang sebelum konversi.
  */
-export function htmlToMarkdown(html: string): string {
-  const scoped = extractMainHtml(html)
+export function htmlToMarkdown(html: string, extracted?: ExtractionResult): string {
+  const ex = extracted ?? extractMainHtml(html)
+  const scoped = ex.content
   let s = scoped
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, "")
     .replace(/<(nav|aside|form|svg|video|picture|figure)[\s\S]*?<\/\1>/gi, "")
   // header/footer hanya boilerplate di dokumen utuh; di dalam article
   // header adalah tempat judul artikel, jadi pertahankan di jalur scoped.
-  if (scoped === html) {
+  if (ex.source === "full") {
     s = s.replace(/<(header|footer)[\s\S]*?<\/\1>/gi, "")
   }
   s = s
@@ -429,14 +465,15 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
         }
         const contentType = String(resp.headers["content-type"] ?? "")
         const rawText = decodeBody(resp.body, contentType)
-        const text =
-          format === "html"
-            ? rawText
-            : /html/i.test(contentType)
-              ? format === "markdown"
-                ? htmlToMarkdown(rawText)
-                : htmlToMarkdown(rawText).replace(/[#>*`]/g, "")
-              : rawText
+        let extraction: ExtractionResult | undefined
+        let text: string
+        if (format === "html" || !/html/i.test(contentType)) {
+          text = rawText
+        } else {
+          extraction = extractMainHtml(rawText)
+          const md = htmlToMarkdown(rawText, extraction)
+          text = format === "markdown" ? md : md.replace(/[#>*`]/g, "")
+        }
         const outHeaders: Record<string, string> = {}
         for (const k of ["content-type", "content-length", "date", "server", "cache-control", "etag", "last-modified"]) {
           const v = resp.headers[k]
@@ -454,6 +491,9 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
           durationMs: Date.now() - startedAt,
           attemptMs: [...attemptTimes, attemptElapsed],
           ...(servedFromCache ? { cached: true } : {}),
+          ...(extraction
+            ? { extractionSource: extraction.source, extractionChars: extraction.content.length, fullChars: rawText.length }
+            : {}),
         }
       }
       attemptTimes.push(attemptElapsed)

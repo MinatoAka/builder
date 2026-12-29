@@ -1,7 +1,7 @@
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { htmlToMarkdown } from "../src/webfetch.ts"
+import { extractMainHtml, htmlToMarkdown } from "../src/webfetch.ts"
 import { runInBrowser } from "../src/cdp.ts"
 import { findBrowser } from "../src/screenshot.ts"
 import * as fs from "node:fs"
@@ -1187,6 +1187,33 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     assert.match(out, /Bagian lain yang substansial/)
   })
 
+  test("extractMainHtml: pelebaran bertahap article→main→block→full + elemen tersembunyi dibuang", () => {
+    const body = (n: number, ch: string) => `<p>${ch.repeat(n)}</p>`
+    // Article tersembunyi (display:none) tidak boleh menang atas main terlihat.
+    const hiddenFirst = `<body><article style="display:none">${body(200, "x")}</article><main>${body(200, "y")}</main></body>`
+    const ex1 = extractMainHtml(hiddenFirst)
+    assert.equal(ex1.source, "main")
+    assert.ok(!ex1.content.includes("xxx"))
+    // Article mungil (<120 teks) melebar ke main.
+    const tinyArticle = `<body><article><p>mungil</p></article><main>${body(200, "z")}</main></body>`
+    assert.equal(extractMainHtml(tinyArticle).source, "main")
+    // Tanpa article/main: blok section terbesar (substansial) menang.
+    const noArticle = `<body><div>pendek</div><section>${body(160, "w")}</section></body>`
+    const ex3 = extractMainHtml(noArticle)
+    assert.equal(ex3.source, "block")
+    assert.ok(ex3.content.includes("wwww"))
+    // Semua mungil: fallback full (konten tidak pernah hilang).
+    const allTiny = `<body><p>halaman mungil saja isinya</p></body>`
+    const ex4 = extractMainHtml(allTiny)
+    assert.equal(ex4.source, "full")
+    assert.match(ex4.content, /halaman mungil/)
+    // aria-hidden dan atribut hidden ikut dibuang sebelum pemilihan.
+    const aria = `<body><main aria-hidden="true">${body(200, "q")}</main><section>${body(170, "r")}</section></body>`
+    const ex5 = extractMainHtml(aria)
+    assert.equal(ex5.source, "block")
+    assert.ok(!ex5.content.includes("qqq"))
+  })
+
   test("builder_webfetch: retry 503, redirect, cookie jar sesi, rate-limit, cap byte", async () => {
     const { default: http } = await import("node:http")
     const { gzipSync } = await import("node:zlib")
@@ -1227,6 +1254,11 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       if (url.pathname === "/big") {
         res.writeHead(200, { "content-type": "text/plain" })
         res.end("x".repeat(10000))
+        return
+      }
+      if (url.pathname === "/page") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        res.end(`<html><body><nav>${"menu ".repeat(60)}</nav><article><h1>Halaman Contoh</h1><p>${"Isi artikel halaman contoh untuk ekstraksi. ".repeat(8)}</p></article><footer>${"kaki ".repeat(60)}</footer></body></html>`)
         return
       }
       if (url.pathname === "/gz") {
@@ -1292,6 +1324,14 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(etag2.parsed.ok, true, JSON.stringify(etag2.parsed))
       assert.equal(etag2.parsed.text, "isi etag")
       assert.equal(etag2.parsed.cached, true)
+
+      const page = await call("builder_webfetch", { url: `${base}/page` })
+      assert.equal(page.parsed.ok, true, JSON.stringify(page.parsed))
+      assert.equal(page.parsed.extraction_source, "article")
+      assert.ok(page.parsed.extraction_chars > 0)
+      assert.ok(page.parsed.full_chars > page.parsed.extraction_chars)
+      assert.match(page.parsed.text, /Halaman Contoh/)
+      assert.doesNotMatch(page.parsed.text, /menu menu menu/)
 
       const cred = await call("builder_webfetch", { url: "https://user:pass@example.com/x" })
       assert.equal(cred.parsed.ok, false)
