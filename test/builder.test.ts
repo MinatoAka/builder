@@ -378,7 +378,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("empat puluh tiga tool terdaftar dengan nama builder_*", async () => {
+  test("empat puluh empat tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -402,6 +402,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_bench_compare",
         "builder_build_apk",
         "builder_build_web",
+        "builder_chain",
         "builder_check_painter",
         "builder_clean",
         "builder_get_errors",
@@ -529,6 +530,30 @@ describe("plugin wiring + builder_write_file", () => {
     const st2 = await call("builder_git", { action: "status" })
     assert.ok(st2.parsed.recent.some((l: string) => l.includes("awal")))
     assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim(), "")
+  })
+
+  test("builder_chain: urutan sukses, berhenti di gagal pertama, continueOnError, validasi batas", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const mark = (ch: string) => ["node", "-e", `require('fs').appendFileSync('chain.log','${ch}')`]
+    const okRun = await call("builder_chain", { steps: [mark("1"), mark("2")] })
+    assert.equal(okRun.parsed.ok, true, JSON.stringify(okRun.parsed))
+    assert.equal(okRun.parsed.steps.length, 2)
+    assert.match(okRun.parsed.state_line, /pass/)
+    fs.rmSync(path.join(root, "chain.log"), { force: true })
+    const stopRun = await call("builder_chain", { steps: [mark("1"), ["node", "-e", "process.exit(3)"], mark("3")] })
+    assert.equal(stopRun.parsed.ok, false)
+    assert.equal(stopRun.parsed.steps.length, 2)
+    assert.equal(fs.readFileSync(path.join(root, "chain.log"), "utf8"), "1")
+    const contRun = await call("builder_chain", { steps: [["node", "-e", "process.exit(3)"], mark("4")], continueOnError: true })
+    assert.equal(contRun.parsed.ok, false)
+    assert.equal(contRun.parsed.steps.length, 2)
+    assert.equal(fs.readFileSync(path.join(root, "chain.log"), "utf8"), "14")
+    const bad = await call("builder_chain", { steps: Array.from({ length: 9 }, () => mark("x")) })
+    assert.equal(bad.parsed.ok, false)
+    assert.match(bad.parsed.error, /1-8/)
+    const badArgv = await call("builder_chain", { steps: [["node", 42]] })
+    assert.equal(badArgv.parsed.ok, false)
   })
 
   test("tui_capture melaporkan session_alive:false bila pane mati di antara capture dan return", async () => {

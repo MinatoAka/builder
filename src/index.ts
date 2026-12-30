@@ -107,6 +107,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_webfetch",
   "builder_agents_scaffold",
   "builder_git",
+  "builder_chain",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -3267,6 +3268,50 @@ function buildTools(state: State) {
     return jsonResult({ ok: false, error: 'action harus "status" atau "commit"' })
   }
 
+  // Rantai argv berurutan tanpa shell: pengganti resmi untuk
+  // `cmd1 && cmd2 && cmd3` yang berulang di sesi (fmt→test→build).
+  // Bounded anti-loop: maks 8 langkah, tiap langkah argv terstruktur
+  // (tanpa interpretasi shell), berhenti di kegagalan pertama
+  // kecuali continueOnError; laporan per langkah dibatasi ekornya.
+  const chainTool = async (input: any, ctx: any) => {
+    const rawSteps = input?.steps
+    if (!Array.isArray(rawSteps) || !rawSteps.length || rawSteps.length > 8) {
+      return jsonResult({ ok: false, steps: [], error: "steps wajib array 1-8 langkah argv" })
+    }
+    const steps: string[][] = []
+    for (const s of rawSteps) {
+      if (!Array.isArray(s) || !s.length || s.length > 50 || !s.every((x) => typeof x === "string" && x.length > 0 && x.length <= 500)) {
+        return jsonResult({ ok: false, steps: [], error: "tiap langkah harus argv string tidak kosong (maks. 50 item, tiap item maks. 500 char)" })
+      }
+      steps.push(s as string[])
+    }
+    const perStepTimeout = clampInt(input?.timeoutMs, 120000, 1000, 600000) ?? 120000
+    const continueOnError = input?.continueOnError === true
+    const results: Array<{ argv: string; code: number | null; duration_ms: number; tail: string[]; timed_out: boolean }> = []
+    let allOk = true
+    for (const argv of steps) {
+      const t0 = Date.now()
+      const r = await runCommand({ root, program: argv[0], args: argv.slice(1), timeoutMs: perStepTimeout, signal: ctx?.signal, maxOutputChars: 200000 })
+      const okStep = !r.spawnError && r.code === 0 && !r.timedOut && !r.aborted
+      if (!okStep) allOk = false
+      results.push({
+        argv: argv.join(" ").slice(0, 200),
+        code: r.spawnError ? null : r.code,
+        duration_ms: Date.now() - t0,
+        tail: (r.spawnError ? [r.spawnError] : r.output.trim().split("\n").filter(Boolean).slice(-5)),
+        timed_out: r.timedOut,
+      })
+      if (!okStep && !continueOnError) break
+    }
+    return jsonResult({
+      ok: allOk,
+      steps: results,
+      state_line: allOk
+        ? `● pass — ${results.length} langkah rantai sukses`
+        : `△ issues — rantai berhenti/gagal di langkah ${results.length} dari ${steps.length}`,
+    })
+  }
+
   const webfetchState = createFetchState()
 
   const webfetchTool = async (input: any, ctx: any) => {
@@ -3441,7 +3486,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool, agentsScaffold: agentsScaffoldTool, git: gitTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool, agentsScaffold: agentsScaffoldTool, git: gitTool, chain: chainTool,
   }
 }
 
@@ -4999,6 +5044,34 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.git,
+      })
+      editor.add({
+        name: "chain",
+        description:
+          "Run a bounded sequence of argv steps (no shell) in order — the sanctioned replacement for chained shell commands like `gofmt && v test && v build` in repetitive work loops. Max 8 steps, stops at the first failure unless continueOnError:true; returns per-step code/duration/output tail. Each step is a structured argv array, never shell-parsed.",
+        input: {
+          type: "object",
+          properties: {
+            steps: { type: "array", items: { type: "array", items: { type: "string" } }, description: "Ordered argv steps, e.g. [[\"gofmt\",\"-w\",\"vtui\"],[\"v\",\"test\",\"vtui/\"]] (1-8 steps)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 600000, description: "Per-step timeout (default 120000)" },
+            continueOnError: { type: "boolean", description: "Keep running later steps after a failure (default false)" },
+          },
+          required: ["steps"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            steps: { type: "array", items: { type: "object", additionalProperties: true } },
+            state_line: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.chain,
       })
     })
 

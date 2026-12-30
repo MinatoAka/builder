@@ -998,3 +998,21 @@ Suite cepat: tests 105, suites 22, pass 105, fail 0 (duration_ms
 
 Suite cepat: tests 106, suites 22, pass 106, fail 0 (duration_ms
 49919.498366 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.34.0 — builder_chain: rantai argv satu panggilan anti-loop
+
+- Tool inti baru `builder_chain`: menjalankan 1-8 langkah argv
+  terstruktur secara berurutan TANPA shell — pengganti resmi
+  untuk rantai `cmd1 && cmd2 && cmd3` pada pekerjaan berulang
+  (fmt→test→build). Berhenti di kegagalan pertama kecuali
+  `continueOnError: true`; tiap langkah dibatasi timeout
+  sendiri dan dilaporkan (argv, exit code, durasi, ekor output
+  maks 5 baris). Batas anti-loop ditegakkan di validasi: >8
+  langkah atau argv tak valid ditolak sebelum eksekusi apa pun.
+- Test baru (1): urutan sukses ber-side-effect, berhenti tepat
+  di langkah gagal (langkah berikut tidak jalan), mode
+  continueOnError, dan penolakan 9 langkah/argv non-string.
+  Daftar tool terdaftar kini 44.
+
+Suite cepat: tests 107, suites 22, pass 107, fail 0 (duration_ms
+48601.938836 lokal); typecheck bersih. Suite slow hanya via CI.
