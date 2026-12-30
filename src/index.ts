@@ -4460,12 +4460,12 @@ export default Plugin.define({
       editor.add({
         name: "tui_studio",
         description:
-          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.",
+          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node/v). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.",
         input: {
           type: "object",
           properties: {
             dir: { type: "string", description: "Project subdir for preset detection (default: project root; execution cwd stays project root — subdir needs explicit command)" },
-            lang: { type: "string", description: "go | rust | python | typescript | node | auto (default auto-detect)" },
+            lang: { type: "string", description: "go | rust | python | typescript | node | v | auto (default auto-detect)" },
             command: { type: "array", items: { type: "string" }, description: "Explicit run command array; overrides the detected preset" },
             cols: { type: "integer", minimum: 20, maximum: 300 },
             rows: { type: "integer", minimum: 10, maximum: 100 },

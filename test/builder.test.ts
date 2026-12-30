@@ -17,6 +17,7 @@ import { parseBunAudit, parseBunOutdated, parseGoMod, parseGoOutdated, parseNpmA
 import { findConfigPort } from "../src/preview.ts"
 import { listProjectFiles } from "../src/files.ts"
 import { aggregateBenchmarks, detectApkCommand, detectWebOutDir, findApk, parseBenchmarkOutput, runCommand, summarizeTimes } from "../src/build.ts"
+import { detectTestCommand } from "../src/test-run.ts"
 import { validateXml } from "../src/svg.ts"
 import { checkPainter } from "../src/painter.ts"
 import { cleanProject } from "../src/clean.ts"
@@ -2250,6 +2251,26 @@ describe("detectTuiPreset (TUI Studio)", () => {
     assert.deepEqual(ts.preset?.command, ["bun", "run", "tui"])
     const node = detectTuiPreset(fixture({ "package.json": JSON.stringify({ main: "app.js" }), "app.js": "" }))
     assert.deepEqual(node.preset, { lang: "node", command: ["node", "app.js"], source: "package.json main (app.js)" })
+  })
+
+  test("v: v.mod -> v run ., alias vlang eksplisit juga dikenal", () => {
+    assert.deepEqual(detectTuiPreset(fixture({ "v.mod": "Module {\n\tname: 'vtui'\n}\n" })).preset, {
+      lang: "v",
+      command: ["v", "run", "."],
+      source: "v.mod",
+    })
+    assert.equal(detectTuiPreset(fixture({ "v.mod": "Module {}\n" }), "vlang").preset?.lang, "v")
+    assert.equal(detectTuiPreset(fixture({ "go.mod": "module x\n" }), "v").preset, undefined)
+  })
+
+  test("detectTestCommand: v.mod -> v test / v vet; go tetap didahulukan", () => {
+    const vRoot = fixture({ "v.mod": "Module {}\n" })
+    assert.deepEqual(detectTestCommand(vRoot, "test"), { argv: ["v", "test"], via: "v.mod -> v test" })
+    assert.deepEqual(detectTestCommand(vRoot, "typecheck"), { argv: ["v", "vet"], via: "v.mod -> v vet" })
+    const goRoot = fixture({ "go.mod": "module x\n", "v.mod": "Module {}\n" })
+    const goDetect = detectTestCommand(goRoot, "test")
+    assert.ok("argv" in goDetect)
+    if ("argv" in goDetect) assert.deepEqual(goDetect.argv, ["go", "test", "./..."])
   })
 
   test("lang tak dikenal & direktori kosong: error jujur dengan kandidat", () => {

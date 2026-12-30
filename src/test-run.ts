@@ -152,9 +152,11 @@ export function detectTestCommand(
       if (fs.existsSync(localTsc)) return { argv: [localTsc, "--noEmit"], via: "tsconfig.json + typescript lokal -> tsc --noEmit" }
       return { error: "tsconfig.json ada tetapi typescript tidak terpasang lokal (node_modules/.bin/tsc tidak ditemukan); pasang dulu atau kirim command argv eksplisit" }
     }
-    return { error: "tidak ada go.mod/tsconfig.json untuk typecheck; kirim command argv eksplisit" }
+    if (has("v.mod")) return { argv: ["v", "vet"], via: "v.mod -> v vet" }
+    return { error: "tidak ada go.mod/tsconfig.json/v.mod untuk typecheck; kirim command argv eksplisit" }
   }
   if (has("go.mod")) return { argv: ["go", "test", "./..."], via: "go.mod -> go test" }
+  if (has("v.mod")) return { argv: ["v", "test"], via: "v.mod -> v test" }
   if (has("package.json")) {
     let pkg: any
     try {
@@ -170,7 +172,7 @@ export function detectTestCommand(
   if (has("pytest.ini") || has("tests") || has("test")) {
     return { argv: ["python3", "-m", "pytest", "-q"], via: "konfigurasi/direktori test Python -> pytest -q" }
   }
-  return { error: "tidak terdeteksi go.mod, scripts.test, atau proyek Python; kirim command argv eksplisit" }
+  return { error: "tidak terdeteksi go.mod, v.mod, scripts.test, atau proyek Python; kirim command argv eksplisit" }
 }
 
 export async function runTestCommand(opts: {

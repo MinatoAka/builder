@@ -1167,9 +1167,9 @@ export function auditTuiTheme(
 // capture tmux di atasnya tidak peduli bahasanya — Go/Rust/Python/TS
 // semuanya menghasilkan ANSI yang sama untuk diaudit. Preset hanya
 // MENYARANKAN command jalan; pemanggil selalu bisa override eksplisit.
-// Bahasa yang umum saja: go, rust, python, typescript, node.
+// Bahasa yang umum saja: go, rust, python, typescript, node, v.
 
-export type TuiPresetLang = "go" | "rust" | "python" | "typescript" | "node"
+export type TuiPresetLang = "go" | "rust" | "python" | "typescript" | "node" | "v"
 
 export interface TuiPreset {
   lang: TuiPresetLang
@@ -1189,6 +1189,8 @@ const TUI_LANG_ALIASES: Record<string, TuiPresetLang> = {
   node: "node",
   nodejs: "node",
   js: "node",
+  v: "v",
+  vlang: "v",
 }
 
 function detectPackageManagerLocal(rootAbs: string): string {
@@ -1292,14 +1294,21 @@ export function detectTuiPreset(
     return undefined
   }
 
+  const vPreset = (): TuiPreset | undefined => {
+    if (!exists("v.mod")) return undefined
+    candidates.push("v.mod")
+    return { lang: "v", command: ["v", "run", "."], source: "v.mod" }
+  }
+
   const builders: Record<TuiPresetLang, () => TuiPreset | undefined> = {
     go: goPreset,
     rust: rustPreset,
     python: pythonPreset,
     typescript: () => jsPreset(true),
     node: () => jsPreset(false),
+    v: vPreset,
   }
-  const order: TuiPresetLang[] = ["go", "rust", "python", "typescript", "node"]
+  const order: TuiPresetLang[] = ["go", "rust", "python", "typescript", "node", "v"]
 
   const req = (requested ?? "auto").trim().toLowerCase()
   if (req && req !== "auto") {

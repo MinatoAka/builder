@@ -899,3 +899,18 @@ Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 
 Suite cepat: tests 100, suites 22, pass 100, fail 0 (duration_ms
 52064.978417 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.5 — dukungan V: preset TUI + deteksi test_cmd
+
+- `detectTuiPreset` mengenal bahasa `v` (alias `vlang`):
+  marker `v.mod` → perintah `v run .` (sumber `v.mod`), urutan
+  auto-detect terakhir setelah node agar tidak menggeser preset
+  yang ada. Deskripsi tool `tui_studio` diperbarui memuat v.
+- `detectTestCommand`: `v.mod` → `v test` (kind test) dan
+  `v vet` (kind typecheck); go.mod tetap didahulukan pada repo
+  campuran. Pesan error deteksi menyebut v.mod.
+- Test baru (2): preset v (auto + alias eksplisit + penolakan
+  lang v pada proyek Go) dan deteksi test/vet V.
+
+Suite cepat: tests 102, suites 22, pass 102, fail 0 (duration_ms
+42178.193994 lokal); typecheck bersih. Suite slow hanya via CI.
