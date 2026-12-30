@@ -25,7 +25,7 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, stripAnsi, tuiSlopMetrics } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -543,6 +543,26 @@ describe("plugin wiring + builder_write_file", () => {
     const { res } = await call("builder_tui_studio", { command: ["sleep", "1"], cols: 40, rows: 10, waitMs: 800, screenshot: false })
     assert.equal(needs(res.output), false, JSON.stringify(res.output))
     assert.equal(typeof res.output.ok, "boolean")
+  })
+
+  test("sendTuiKeys: satu panggilan tmux per key + jeda default anti-coalescing 100ms", async () => {
+    assert.equal(TUI_KEY_DEFAULT_DELAY_MS, 100)
+    const root = tempRoot()
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const argsFile = path.join(root, "tmux-args.txt")
+    fs.writeFileSync(path.join(binDir, "tmux"), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${argsFile}'\nprintf '%s\\n' '---' >> '${argsFile}'\nexit 0\n`)
+    fs.chmodSync(path.join(binDir, "tmux"), 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      assert.equal(await sendTuiKeys("sesi-uji", ["Tab", "Tab", "+"], root), true)
+      const calls = fs.readFileSync(argsFile, "utf8").split("---").filter((s) => s.trim())
+      assert.equal(calls.length, 3, fs.readFileSync(argsFile, "utf8"))
+      assert.ok(calls.every((c) => c.includes("send-keys")), fs.readFileSync(argsFile, "utf8"))
+    } finally {
+      process.env.PATH = prevPath
+    }
   })
 
   test("write valid menulis file dan balas {ok,path}", async () => {

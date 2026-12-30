@@ -59,6 +59,7 @@ import {
   sendTuiMouse,
   startTuiSession,
   tuiSlopMetrics,
+  TUI_KEY_DEFAULT_DELAY_MS,
   tuiStateLine,
   stripAnsi,
   waitForScreen,
@@ -1468,13 +1469,13 @@ function buildTools(state: State) {
       if (typeof item === "string") {
         if (!item || item.length > 100) continue
         expandedKeys.push(item)
-        expandedDelays.push(50)
+        expandedDelays.push(TUI_KEY_DEFAULT_DELAY_MS)
       } else if (item && typeof item === "object") {
         const o = item as Record<string, unknown>
         const k = typeof o.key === "string" ? o.key : ""
         if (!k || k.length > 100) continue
         const repeat = clampInt(o.repeat, 1, 1, 100) ?? 1
-        const interval = clampInt(o.intervalMs, 50, 0, 2000) ?? 50
+        const interval = clampInt(o.intervalMs, TUI_KEY_DEFAULT_DELAY_MS, 0, 2000) ?? TUI_KEY_DEFAULT_DELAY_MS
         for (let i = 0; i < repeat; i++) {
           expandedKeys.push(k)
           expandedDelays.push(interval)
@@ -4152,7 +4153,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_keys",
         description:
-          "Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events). Sandbox stop reports sandbox_changed_files.",
+          "Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events, 100ms default gap; apps with slow input reads that coalesce batched bytes into one event — e.g. V term.ui — may need intervalMs 300-500 for strict sequencing). Sandbox stop reports sandbox_changed_files.",
         input: {
           type: "object",
           properties: {

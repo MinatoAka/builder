@@ -876,6 +876,12 @@ export async function waitForScreen(
   }
 }
 
+/** Jeda default antar-key pada sendTuiKeys (ms). Dinaikkan 50→100
+ *  setelah term.ui V terbukti menggabung byte satu read() menjadi
+ *  satu event di CI smoke v-tui (sleep 0.5s antar send-keys mentah
+ *  yang menyembuhkan di sana). */
+export const TUI_KEY_DEFAULT_DELAY_MS = 100
+
 export async function sendTuiKeys(
   session: string,
   keys: string[],
@@ -890,12 +896,16 @@ export async function sendTuiKeys(
   // itu sebagai satu event KeyMsg "jjj" — tidak cocok dengan case
   // key tunggal "j", jadi aksi tidak jalan. Event terpisah meniru
   // ketukan manusia di terminal asli. `delaysMs[i]` adalah jeda
-  // SETELAH key ke-i (default 50ms).
+  // SETELAH key ke-i (default 100ms; aplikasi dengan pembacaan input
+  // lambat bisa menggabung byte dalam satu read() menjadi satu event
+  // — term.ui V terbukti begitu di CI smoke v-tui, sleep 0.5s antar
+  // send-keys mentah yang menyembuhkannya; pemanggil yang butuh
+  // urutan ketat bisa menaikkan intervalMs per key ke 300-500).
   for (let i = 0; i < keys.length; i++) {
     const r = await tmux(["send-keys", "-t", session, "--", keys[i]], root, signal)
     if (r.code !== 0 || r.spawnError) return false
     if (i < keys.length - 1) {
-      const d = delaysMs?.[i] ?? 50
+      const d = delaysMs?.[i] ?? TUI_KEY_DEFAULT_DELAY_MS
       await sleep(Math.min(2000, Math.max(0, d)))
     }
   }

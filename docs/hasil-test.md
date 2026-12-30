@@ -962,3 +962,23 @@ Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
 
 Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
 53094.127792 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.9 — jeda antar-key 100ms anti-coalescing (temuan term.ui V)
+
+- Jeda default antar-key `sendTuiKeys` dan parsing `tui_keys`
+  dinaikkan 50ms → 100ms (konstanta bersama
+  `TUI_KEY_DEFAULT_DELAY_MS`, satu sumber untuk helper dan
+  parsing tool). Bukti pendorong: laporan memory global
+  `v-termui-coalesced-keys` — term.ui V menggabung byte berurutan
+  dalam satu read() menjadi satu event, sehingga Tab Tab dalam
+  satu send-keys mentah hanya terdaftar sekali; CI smoke v-tui
+  gagal 2x lalu hijau dengan sleep 0.5 antar send-keys. 50ms
+  terlalu tipis untuk aplikasi lambat-baca di bawah beban.
+  Pemanggil yang butuh urutan ketat tetap bisa menaikkan
+  `intervalMs` per key ke 300-500 (kini terdokumentasi di
+  deskripsi tool).
+- Test baru (1): konstanta 100ms + tiga key menjadi tiga panggilan
+  tmux terpisah (tmux palsu).
+
+Suite cepat: tests 105, suites 22, pass 105, fail 0 (duration_ms
+42493.677588 lokal); typecheck bersih. Suite slow hanya via CI.
