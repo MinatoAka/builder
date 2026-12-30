@@ -1385,7 +1385,7 @@ export interface TuiSourceSlopIssue {
 }
 
 const TUI_SOURCE_SKIP = new Set(["node_modules", ".git", "dist", "target", "build", "__pycache__"])
-const TUI_SOURCE_EXTS = new Set([".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx"])
+const TUI_SOURCE_EXTS = new Set([".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".v"])
 
 export function scanTuiSourceSlop(rootAbs: string): { issues: TuiSourceSlopIssue[]; truncated: boolean } {
   const issues: TuiSourceSlopIssue[] = []

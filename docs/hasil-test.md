@@ -950,3 +950,15 @@ Suite cepat: tests 103, suites 22, pass 103, fail 0 (duration_ms
 
 Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
 45059.120816 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.8 — scan slop sumber TUI mengenal .v
+
+- Daftar ekstensi `scanTuiSourceSlop` kini memuat `.v`, sehingga
+  sumber V di proyek TUI ikut diperiksa pola border/gradien/emoji
+  seperti Go/Rust/Python/TS. Tanpa ini file `.v` lolos diam-diam
+  dari audit slop sumber.
+- Test: fixture slop lama ditambah `app.v` beremoji — terdeteksi
+  dan teratribusi ke file .v tersebut.
+
+Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
+53094.127792 lokal); typecheck bersih. Suite slow hanya via CI.

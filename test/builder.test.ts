@@ -2402,10 +2402,12 @@ describe("detectTuiPreset (TUI Studio)", () => {
       ].join("\n"),
     )
     fs.writeFileSync(path.join(root, "ui/clean.py"), "print('halo dunia')\n")
+    fs.writeFileSync(path.join(root, "ui/app.v"), "module ui\nfn icons() []string { return ['🚀', '✨', '🔒'] }\n")
     const src = scanTuiSourceSlop(root)
     const stypes = src.issues.map((i) => i.type)
     assert.ok(stypes.includes("gradient_heavy") && stypes.includes("border_heavy") && stypes.includes("emoji_heavy"), JSON.stringify(src.issues))
     assert.ok(!src.issues.some((i) => i.file.includes("clean.py")), JSON.stringify(src.issues))
+    assert.ok(src.issues.some((i) => i.file.includes("app.v")), JSON.stringify(src.issues))
   })
 
   test("scanApkSlop: placeholder, app_name generik, dan emoji tertandai", () => {
