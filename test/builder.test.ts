@@ -455,8 +455,19 @@ describe("plugin wiring + builder_write_file", () => {
     assert.equal(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), "/AGENTS.md\n")
   })
 
-  test("agents_scaffold: subdirektori proyek + path di luar proyek ditolak", async () => {
+  test("agents_scaffold: stack V terdeteksi dari v.mod dengan baris test/vet V", async () => {
     const root = tempRoot()
+    fs.writeFileSync(path.join(root, "v.mod"), "Module {\n\tname: 'vtui'\n}\n")
+    const { call } = await loadPlugin(root)
+    const { parsed } = await call("builder_agents_scaffold", {})
+    assert.equal(parsed.ok, true, JSON.stringify(parsed))
+    assert.deepEqual(parsed.stacks, ["V"])
+    const content = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8")
+    assert.match(content, /Test terarah V/)
+    assert.match(content, /stack terdeteksi: V/)
+  })
+
+  test("agents_scaffold: subdirektori proyek + path di luar proyek ditolak", async () => {    const root = tempRoot()
     fs.mkdirSync(path.join(root, "svc"), { recursive: true })
     fs.writeFileSync(path.join(root, "svc", "Cargo.toml"), "[package]\nname='s'\n")
     const { call } = await loadPlugin(root)

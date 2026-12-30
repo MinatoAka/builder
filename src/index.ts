@@ -3154,6 +3154,10 @@ function buildTools(state: State) {
       stacks.push("Python")
       stackLines.push("- **Test Python terarah** (`pytest <path> -k …`) → `builder_test_cmd`; suite penuh hanya via CI.")
     }
+    if (has("v.mod")) {
+      stacks.push("V")
+      stackLines.push("- **Test terarah V** (`v test <path>`) dan **vet** → `builder_test_cmd` (auto-detect `v.mod`); **suite penuh** hanya via CI, lokal hanya untuk angka docs detached ke log.")
+    }
     const content = [
       "# Aturan Proyek (lokal-mesin, di-ignore git)",
       "",

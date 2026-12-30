@@ -914,3 +914,18 @@ Suite cepat: tests 100, suites 22, pass 100, fail 0 (duration_ms
 
 Suite cepat: tests 102, suites 22, pass 102, fail 0 (duration_ms
 42178.193994 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.6 — agents_scaffold mengenal stack V (v.mod)
+
+- Deteksi stack `builder_agents_scaffold` kini mencakup `v.mod`:
+  stack `V` terdeteksi dengan baris pemetaan test terarah
+  (`v test <path>` ) dan vet via `builder_test_cmd` (auto-detect
+  `v.mod` dari v0.33.5), suite penuh hanya via CI. Melengkapi
+  dukungan V yang dimulai v0.33.5 (preset TUI + test_cmd) —
+  AGENTS.md proyek V kini bisa ditanam scaffold secara akurat,
+  bukan generik.
+- Test baru (1): scaffold proyek v.mod murni menghasilkan stack
+  [V] dengan baris test/vet V di kontennya.
+
+Suite cepat: tests 103, suites 22, pass 103, fail 0 (duration_ms
+41476.644932 lokal); typecheck bersih. Suite slow hanya via CI.
