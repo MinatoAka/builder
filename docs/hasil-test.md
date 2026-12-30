@@ -880,3 +880,22 @@ Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 
 Suite cepat: tests 99, suites 22, pass 99, fail 0 (duration_ms
 75864.623669 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.4 — jsonResult bebas undefined (perbaiki tui_studio non-JSON)
+
+- Bug (ditemukan sesi NewChronos, dicatat memory global
+  `builder-tui-studio-nonjson`): `builder_tui_studio` gagal di
+  Code Mode dengan "Tool returned a non-JSON value for its output
+  schema: Expected JSON value" — penyebabnya nilai undefined
+  eksplisit pada objek output (`session: undefined`,
+  `preset_source: undefined`) yang ditolak validator skema walau
+  JSON.stringify membuangnya untuk content.
+- Fix di akar: `jsonResult` kini mensanitasi output lewat
+  round-trip JSON sehingga objek output identik dengan
+  content-nya — semua tool builder terlindung dari kelas bug yang
+  sama, bukan hanya studio. Terverifikasi live lewat Code Mode
+  (studio kembali mengembalikan hasil terstruktur) dan regresi
+  terdeteksi test baru (gagal pada kode lama, lolos sesudah fix).
+
+Suite cepat: tests 100, suites 22, pass 100, fail 0 (duration_ms
+52064.978417 lokal); typecheck bersih. Suite slow hanya via CI.

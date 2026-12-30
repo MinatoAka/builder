@@ -264,7 +264,19 @@ export function normalizeTheme(
 }
 
 function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
-  return { output, content: JSON.stringify(output), metadata: metadata ? { builder: metadata } : undefined }
+  // Sanitasi lewat round-trip JSON: validator skema Code Mode menolak
+  // nilai undefined eksplisit pada objek output ("Expected JSON value")
+  // walau JSON.stringify untuk content membuangnya diam-diam. Round-trip
+  // menyamakan objek output dengan content-nya — semua tool builder
+  // terlindung dari kelas bug ini, bukan hanya studio yang ketahuan.
+  let clean: Record<string, unknown> = output
+  try {
+    clean = JSON.parse(JSON.stringify(output)) as Record<string, unknown>
+  } catch {
+    clean = output
+  }
+  const cleanMeta = metadata ? { builder: metadata } : undefined
+  return { output: clean, content: JSON.stringify(clean), metadata: cleanMeta }
 }
 
 function resultText(result: unknown): string | undefined {

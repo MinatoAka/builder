@@ -495,6 +495,21 @@ describe("plugin wiring + builder_write_file", () => {
     }
   })
 
+  test("output tool builder bebas nilai undefined rekursif (validator Code Mode menolaknya)", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const needs = (v: unknown): boolean => {
+      if (v === undefined) return true
+      if (Array.isArray(v)) return v.some(needs)
+      if (v && typeof v === "object") return Object.values(v).some(needs)
+      return false
+    }
+    // Jalur yang dulu mengembalikan `session: undefined`/`preset_source: undefined`.
+    const { res } = await call("builder_tui_studio", { command: ["sleep", "1"], cols: 40, rows: 10, waitMs: 800, screenshot: false })
+    assert.equal(needs(res.output), false, JSON.stringify(res.output))
+    assert.equal(typeof res.output.ok, "boolean")
+  })
+
   test("write valid menulis file dan balas {ok,path}", async () => {
     const root = tempRoot()
     const { call } = await loadPlugin(root)
