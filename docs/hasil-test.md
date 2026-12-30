@@ -929,3 +929,24 @@ Suite cepat: tests 102, suites 22, pass 102, fail 0 (duration_ms
 
 Suite cepat: tests 103, suites 22, pass 103, fail 0 (duration_ms
 41476.644932 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.7 — tui_capture verifikasi sesi hidup (session_alive)
+
+- Perbaiki laporan sesi v-tui 30 Des (memory global
+  `builder-tui-capture-session-ends`): capture yang berhasil lalu
+  keys berikutnya gagal "tidak ada lagi" karena proses TUI
+  berakhir di antara keduanya (atau sesi disapu idle-TTL) tanpa
+  pernah dilaporkan. Kini `builder_tui_capture` memverifikasi
+  `has-session` sebelum mengembalikan hasil (kecuali stop yang
+  disengaja): hasil menyertakan `session_alive`, state_line
+  menjadi stopped bila pane sudah mati, dan entri sesi basi
+  dibuang dari state. Error `tui_keys` pada sesi mati kini
+  menyebut kedua penyebab mungkin (berakhir/disapu TTL 30 mnt)
+  beserta pemulihannya (sesi baru via capture), dan state basi
+  ikut dibuang.
+- Test baru (1): tmux palsu (capture sukses, has-session gagal)
+  → `session_alive: false` + state_line stopped; gagal pada kode
+  lama (diverifikasi via stash), lolos sesudah fix.
+
+Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
+45059.120816 lokal); typecheck bersih. Suite slow hanya via CI.

@@ -50,6 +50,7 @@ import {
   GRADIENT_PRESETS,
   gradientGoSnippet,
   gradientText,
+  hasTuiSession,
   killTuiSession,
   renderTuiHtml,
   resizeTuiSession,
@@ -1425,12 +1426,19 @@ function buildTools(state: State) {
       sandboxChanged = await finishTuiSession(session)
       stopped = true
     }
+    // Verifikasi hidup setelah capture (kecuali memang dimatikan atas
+    // permintaan): proses TUI bisa berakhir di antara waitFor yang cocok
+    // dan hasil ini dibangun — melaporkan "running" untuk sesi yang sudah
+    // mati menyesatkan panggilan keys berikutnya (temuan sesi v-tui).
+    const sessionAlive = stopped ? false : await hasTuiSession(session, root)
+    if (!stopped && !sessionAlive) discardTuiSession(session)
     const out = truncateScreen(screen)
     return jsonResult({
       ok: true,
       session,
       stopped,
-      state_line: tuiStateLine({ ok: true, stopped, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
+      session_alive: sessionAlive,
+      state_line: tuiStateLine({ ok: true, stopped: stopped || !sessionAlive, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
       cols: dims.cols,
       rows: dims.rows,
       lines: screen.split("\n").length,
@@ -1509,7 +1517,8 @@ function buildTools(state: State) {
     const sandboxMeta = state.tuiSessions.get(session)?.sandbox
     const before = await captureTuiSession(session, root, ctx?.signal, color)
     if (!before.ok) {
-      return jsonResult({ ok: false, session, screen: "", error: before.error })
+      discardTuiSession(session)
+      return jsonResult({ ok: false, session, screen: "", error: `${before.error} — sesi mungkin sudah berakhir sejak capture terakhir atau disapu idle-TTL (30 mnt); buat sesi baru dengan builder_tui_capture` })
     }
     if (input?.resize !== undefined) {
       const rz = (input.resize ?? {}) as Record<string, unknown>
@@ -1525,10 +1534,12 @@ function buildTools(state: State) {
       }
     }
     if (expandedKeys.length && !(await sendTuiKeys(session, expandedKeys, root, ctx?.signal, expandedDelays))) {
-      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (sesi mungkin sudah berakhir)" })
+      discardTuiSession(session)
+      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)" })
     }
     if (mouseEvent && !(await sendTuiMouse(session, mouseEvent.action, mouseEvent, root, ctx?.signal))) {
-      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim event mouse ke sesi tmux (sesi mungkin sudah berakhir)" })
+      discardTuiSession(session)
+      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim event mouse ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)" })
     }
     const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color, waitFor, pollOpts)
     if (waited.error) {
@@ -4120,6 +4131,7 @@ export default Plugin.define({
             ok: { type: "boolean" },
             session: { type: "string" },
             stopped: { type: "boolean" },
+            session_alive: { type: "boolean" },
             cols: { type: "number" },
             rows: { type: "number" },
             lines: { type: "number" },
@@ -4201,6 +4213,7 @@ export default Plugin.define({
             ok: { type: "boolean" },
             session: { type: "string" },
             stopped: { type: "boolean" },
+            session_alive: { type: "boolean" },
             cols: { type: "number" },
             rows: { type: "number" },
             lines: { type: "number" },

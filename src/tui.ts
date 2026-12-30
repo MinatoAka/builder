@@ -963,6 +963,14 @@ export async function killTuiSession(session: string, root: string): Promise<boo
   return gone
 }
 
+/** Apakah sesi tmux masih ada (pane hidup)? Tanpa efek samping selain
+ *  sweep TTL yang memang berjalan di awal operasi TUI lain. */
+export async function hasTuiSession(session: string, root: string): Promise<boolean> {
+  if (!findTmux()) return false
+  const r = await tmux(["has-session", "-t", session], root)
+  return r.code === 0 && !r.spawnError
+}
+
 /** Ubah ukuran window sesi berjalan (aplikasi menerima SIGWINCH). */
 export async function resizeTuiSession(
   session: string,

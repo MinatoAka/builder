@@ -507,6 +507,29 @@ describe("plugin wiring + builder_write_file", () => {
     }
   })
 
+  test("tui_capture melaporkan session_alive:false bila pane mati di antara capture dan return", async () => {
+    const root = tempRoot()
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "tmux"),
+      "#!/bin/sh\ncase \"$1\" in\n  new-session) exit 0;;\n  capture-pane) printf 'layar contoh\\nbaris kedua\\n'; exit 0;;\n  has-session) exit 1;;\n  kill-session) exit 0;;\n  *) exit 0;;\nesac\n",
+    )
+    fs.chmodSync(path.join(binDir, "tmux"), 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const { call } = await loadPlugin(root)
+      const { parsed } = await call("builder_tui_capture", { command: ["x"], cols: 40, rows: 10, waitMs: 500 })
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.equal(parsed.session_alive, false)
+      assert.match(parsed.state_line, /stopped/)
+      assert.match(parsed.screen, /layar contoh/)
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
   test("output tool builder bebas nilai undefined rekursif (validator Code Mode menolaknya)", async () => {
     const root = tempRoot()
     const { call } = await loadPlugin(root)
