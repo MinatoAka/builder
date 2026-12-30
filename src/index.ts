@@ -106,6 +106,7 @@ export const BUILDER_CORE_TOOLS = new Set([
   "builder_worktree",
   "builder_webfetch",
   "builder_agents_scaffold",
+  "builder_git",
 ])
 
 export const BUILDER_GROUP_TOOLS: Record<BuilderGroup, string[]> = {
@@ -3222,6 +3223,50 @@ function buildTools(state: State) {
     })
   }
 
+  // Jalur resmi satu-panggilan untuk urutan git yang paling sering
+  // dirantai model di shell (status+commit): meniadakan alasan
+  // `git add … && git commit … && git push …` dalam satu command.
+  // Tag/push rilis tetap wilayah deployer (deployer_tag/github_release).
+  const gitTool = async (input: any, ctx: any) => {
+    const strIn = (v: unknown): string => (typeof v === "string" ? v.trim() : "")
+    const action = strIn(input?.action)
+    const gitRun = (args: string[]) =>
+      runCommand({ root, program: "git", args, timeoutMs: 120000, signal: ctx?.signal, maxOutputChars: 200000 })
+    if (action === "status") {
+      const st = await gitRun(["status", "--short", "--branch"])
+      if (st.spawnError || st.code !== 0) return jsonResult({ ok: false, error: `git status gagal${st.spawnError ? ` (${st.spawnError})` : ` (exit ${st.code})`}` })
+      const lg = await gitRun(["log", "--oneline", "-3"])
+      return jsonResult({
+        ok: true,
+        action,
+        status: st.output.trim().split("\n").filter(Boolean),
+        recent: lg.code === 0 ? lg.output.trim().split("\n").filter(Boolean) : [],
+        state_line: `● status — ${st.output.trim().split("\n").filter(Boolean).length} baris status`,
+      })
+    }
+    if (action === "commit") {
+      const message = strIn(input?.message)
+      if (!message || message.length > 500) return jsonResult({ ok: false, error: "message wajib (maks. 500 karakter)" })
+      const files = (Array.isArray(input?.files) ? (input.files as unknown[]) : [])
+        .map((f) => strIn(f))
+        .filter((f) => f && f.length <= 300)
+      if (!files.length || files.length > 100) return jsonResult({ ok: false, error: "files wajib array path non-kosong (maks. 100, mis. [\".\"] untuk semua)" })
+      const add = await gitRun(["add", "--", ...files])
+      if (add.spawnError || add.code !== 0) return jsonResult({ ok: false, error: `git add gagal${add.spawnError ? ` (${add.spawnError})` : ` (exit ${add.code}): ${add.output.trim().slice(-300)}`}` })
+      const cm = await gitRun(["commit", "-m", message])
+      if (cm.spawnError || cm.code !== 0) return jsonResult({ ok: false, error: `git commit gagal${cm.spawnError ? ` (${cm.spawnError})` : ` (exit ${cm.code}): ${cm.output.trim().slice(-300)}`}` })
+      const head = await gitRun(["rev-parse", "--short", "HEAD"])
+      return jsonResult({
+        ok: true,
+        action,
+        sha: head.output.trim(),
+        files,
+        state_line: `● committed — ${head.output.trim()}: ${message.slice(0, 80)}`,
+      })
+    }
+    return jsonResult({ ok: false, error: 'action harus "status" atau "commit"' })
+  }
+
   const webfetchState = createFetchState()
 
   const webfetchTool = async (input: any, ctx: any) => {
@@ -3396,7 +3441,7 @@ function buildTools(state: State) {
     auditAccessibility: domAudit("accessibility"),
     auditPerformance, auditApk,
     auditSecrets, auditSlop, auditDeps, auditWebSecurity, auditApkSecurity,
-    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool, agentsScaffold: agentsScaffoldTool,
+    tuiCapture, tuiKeys, tuiAudit, tuiRender, tuiGradient, tuiScreenshot, tuiThemeAudit, tuiMatrix: tuiMatrixTool, tuiStudio, webStudio, apkStudio, bench: benchTool, benchCompare: benchCompareTool, benchCmd: benchCmdTool, backtestSweep: backtestSweepTool, testCmd: testCmdTool, worktree: worktreeTool, webfetch: webfetchTool, wsProbe: wsProbeTool, agentsScaffold: agentsScaffoldTool, git: gitTool,
   }
 }
 
@@ -4922,6 +4967,38 @@ export default Plugin.define({
         },
         options: { namespace: "builder", codemode: true },
         execute: tools.agentsScaffold,
+      })
+      editor.add({
+        name: "git",
+        description:
+          "One-call sanctioned git sequences that models otherwise chain in shell: action status (short status + last 3 commits) and commit (stage the listed files, then commit with message — argv only, no shell). Use this instead of `git add … && git commit …` chains. Release tagging/publishing stays with deployer (deployer_tag/github_release).",
+        input: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["status", "commit"] },
+            files: { type: "array", items: { type: "string" }, description: "Files to stage for commit (required for commit; [\".\"] stages everything — be deliberate)" },
+            message: { type: "string", description: "Commit message (required for commit, max 500 chars)" },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            action: { type: "string" },
+            sha: { type: "string" },
+            files: { type: "array", items: { type: "string" } },
+            status: { type: "array", items: { type: "string" } },
+            recent: { type: "array", items: { type: "string" } },
+            state_line: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "builder", codemode: true },
+        execute: tools.git,
       })
     })
 

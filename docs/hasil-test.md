@@ -982,3 +982,19 @@ Suite cepat: tests 104, suites 22, pass 104, fail 0 (duration_ms
 
 Suite cepat: tests 105, suites 22, pass 105, fail 0 (duration_ms
 42493.677588 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.33.10 — builder_git: urutan git satu panggilan anti-rantai
+
+- Tool inti baru `builder_git`: action `status` (status pendek +
+  3 commit terakhir) dan `commit` (stage file terdaftar eksplisit
+  lalu commit berpesan; argv murni tanpa shell). Ini jalur resmi
+  satu-panggilan untuk pola yang paling sering dirantai model di
+  shell (`git add … && git commit …`) — cacat rantai yang tersisa
+  di audit sesi kini punya padanan tool, bukan cuma larangan.
+  Tag/push rilis tetap wilayah deployer.
+- Test baru (1): fixture git — status membaca file tak ter-track,
+  commit menolak tanpa message, commit sukses ber-sha dan tree
+  bersih sesudahnya. Daftar tool terdaftar kini 43.
+
+Suite cepat: tests 106, suites 22, pass 106, fail 0 (duration_ms
+49919.498366 lokal); typecheck bersih. Suite slow hanya via CI.

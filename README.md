@@ -15,7 +15,7 @@
 > capture/audit/matrix tools. Heavy tool groups stay hidden until their
 > intent is detected. Full documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) berisi 42 tool untuk pekerjaan builder
+Plugin server OpenCode (V2) berisi 43 tool untuk pekerjaan builder
 UI/TUI: tulis file tervalidasi, preview dan screenshot, audit layout/
 keamanan/dependensi, build web/APK, benchmark dan backtest, worktree,
 webfetch teroptimasi, dan tool TUI tmux. Semua tool membalikkan JSON
@@ -72,6 +72,7 @@ sisanya nol biaya di sesi biasa.
 | `builder_test_cmd` | Jalankan test suite/typecheck sebagai argv (tanpa shell) dan laporkan ringkasan terstruktur saja: exit code, durasi, passed/failed/skipped/total, baris kegagalan terpilih — output lulus tidak dimuat utuh. Tanpa `command`, auto-deteksi go test/scripts.test/pytest atau go vet/tsc lokal. Tergate niat test. |
 | `builder_backtest_sweep` | Sweep CLI backtest atas grid config pada salinan temp (asli tak tersentuh): tabel ringkas hasil + flag overfit split-half. |
 | `builder_worktree` | Isolasi kerja paralel via git worktree: create/list/remove yang terdaftar saja. |
+| `builder_git` | Urutan git satu panggilan tanpa rantai shell: `status` (status pendek + 3 commit terakhir) dan `commit` (stage file terdaftar lalu commit berpesan; argv murni). Padanan resmi untuk `git add && git commit` berantai. |
 | `builder_agents_scaffold` | Tanam `AGENTS.md` pemetaan tugas→tool per proyek: deteksi stack dari marker (go.mod/Cargo.toml/package.json/pyproject), tolak timpa tanpa `force:true`, dan pastikan `/AGENTS.md` masuk `.gitignore` proyek itu. |
 | `builder_webfetch` | Fetch GET teroptimasi: retry 429/5xx, rate-limit per host, cookie jar sesi, cap byte, cache validator sesi (ETag/Last-Modified → conditional request, 304 dilayani dari cache dengan `cached: true`), koneksi keep-alive per origin, dekode gzip/deflate/brotli, HTML→markdown dengan ekstraksi konten utama bertahap (article→main→blok terbesar→penuh, elemen tersembunyi dibuang dulu; hasil menyertakan `extraction_source`/`extraction_chars`/`full_chars`); tantangan Cloudflare jatuh ke browser headless; hasil menyertakan `duration_ms` total dan `attempt_ms` per attempt (tanpa jeda backoff/rate-limit); challenge tak reda menyertakan `handoff` waiting_on_user. |
 | `builder_tui_capture` | Tangkap layar sesi TUI tmux (ANSI, tunggu pola, sandbox opsional) untuk mata model. |
@@ -91,7 +92,7 @@ builder/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 42 tool, hook shell + auto-hide per grup
+│   ├── index.ts               Registrasi plugin, 43 tool, hook shell + auto-hide per grup
 │   ├── errors.ts              Parser log → {file,line,message} + ErrorStore
 │   ├── paths.ts               Path-guard: write harus di dalam proyek
 │   ├── syntax.ts              Cek syntax berlapis (Bun → TypeScript → vm)
@@ -114,7 +115,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       105 test cepat + builder-slow.test.ts 49 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 154: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
+├── test/builder.test.ts       106 test cepat + builder-slow.test.ts 49 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 155: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

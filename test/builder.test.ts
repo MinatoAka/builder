@@ -378,7 +378,7 @@ describe("parseErrors", () => {
 })
 
 describe("plugin wiring + builder_write_file", () => {
-  test("empat puluh dua tool terdaftar dengan nama builder_*", async () => {
+  test("empat puluh tiga tool terdaftar dengan nama builder_*", async () => {
     const { defs } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
@@ -405,6 +405,7 @@ describe("plugin wiring + builder_write_file", () => {
         "builder_check_painter",
         "builder_clean",
         "builder_get_errors",
+        "builder_git",
         "builder_list_files",
         "builder_preview",
         "builder_screenshot",
@@ -505,6 +506,29 @@ describe("plugin wiring + builder_write_file", () => {
     } finally {
       process.env.PATH = prevPath
     }
+  })
+
+  test("builder_git: status + commit satu panggilan; validasi message/files", async () => {
+    const root = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "t@e.c")
+    git("config", "user.name", "T")
+    fs.writeFileSync(path.join(root, "a.txt"), "halo\n")
+    const { call } = await loadPlugin(root)
+    const st = await call("builder_git", { action: "status" })
+    assert.equal(st.parsed.ok, true, JSON.stringify(st.parsed))
+    assert.ok(st.parsed.status.some((l: string) => l.includes("a.txt")))
+    const noMsg = await call("builder_git", { action: "commit", files: ["a.txt"] })
+    assert.equal(noMsg.parsed.ok, false)
+    assert.match(noMsg.parsed.error, /message wajib/)
+    const cm = await call("builder_git", { action: "commit", files: ["a.txt"], message: "awal" })
+    assert.equal(cm.parsed.ok, true, JSON.stringify(cm.parsed))
+    assert.match(cm.parsed.sha, /^[0-9a-f]{7,}$/)
+    assert.match(cm.parsed.state_line, /committed/)
+    const st2 = await call("builder_git", { action: "status" })
+    assert.ok(st2.parsed.recent.some((l: string) => l.includes("awal")))
+    assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim(), "")
   })
 
   test("tui_capture melaporkan session_alive:false bila pane mati di antara capture dan return", async () => {
