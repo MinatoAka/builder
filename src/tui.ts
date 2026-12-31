@@ -913,35 +913,61 @@ export async function sendTuiKeys(
   return true
 }
 
-export type TuiMouseAction = "wheel_up" | "wheel_down" | "click"
+export type TuiMouseAction = "wheel_up" | "wheel_down" | "click" | "move"
+
+export type TuiMouseButton = "left" | "middle" | "right"
+
+/** Jumlah sequence SGR 1006 per panggilan tmux saat mengirim mouse. */
+export const TUI_MOUSE_CHUNK = 10
+
+/**
+ * Susun sequence SGR 1006 untuk satu aksi mouse; diekspor agar bisa
+ * ditest tanpa tmux. Wheel memakai tombol 64/65 (tanpa release),
+ * `move` memakai 35 (motion tanpa tombol), klik memakai press
+ * (`...M`) lalu release (`...m`) dengan tombol sesuai `button`
+ * (left=0, middle=1, right=2). `count` mengulang press/motion.
+ */
+export function buildMouseSequences(
+  action: TuiMouseAction,
+  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton } = {},
+): string[] {
+  const x = Math.min(500, Math.max(1, Math.round(opts.x ?? 1) || 1))
+  const y = Math.min(500, Math.max(1, Math.round(opts.y ?? 1) || 1))
+  const count = Math.min(50, Math.max(1, Math.round(opts.count ?? 1) || 1))
+  const clickButton = opts.button === "middle" ? 1 : opts.button === "right" ? 2 : 0
+  const button = action === "wheel_up" ? 64 : action === "wheel_down" ? 65 : action === "move" ? 35 : clickButton
+  const seqs: string[] = []
+  for (let i = 0; i < count; i++) seqs.push(`\u001b[<${button};${x};${y}M`)
+  if (action === "click") seqs.push(`\u001b[<${button};${x};${y}m`)
+  return seqs
+}
 
 /**
  * Suntikkan event mouse sebagai sequence SGR 1006 mentah via
  * `send-keys -H` (byte hex). tmux send-keys reguler tidak mengenal
  * token mouse; sequence inilah yang dibaca framework TUI (mis.
- * Bubble Tea) sebagai MouseMsg asli — wheel memakai tombol 64/65,
- * klik memakai press (0...M) lalu release (0...m) di koordinat sel.
+ * Bubble Tea) sebagai MouseMsg asli. Sequence dikirim per-chunk
+ * ({@link TUI_MOUSE_CHUNK} sequence per panggilan tmux, jeda 50ms
+ * antar-chunk): jauh lebih murah daripada satu spawn per sequence,
+ * sementara urutan tetap dan jeda antar-chunk memberi aplikasi
+ * waktu memproses per batch seperti ketukan wheel manusia.
  */
 export async function sendTuiMouse(
   session: string,
   action: TuiMouseAction,
-  opts: { x?: number; y?: number; count?: number },
+  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton },
   root: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
   await sweepExpiredTuiSessions()
-  const x = Math.min(500, Math.max(1, Math.round(opts.x ?? 1)))
-  const y = Math.min(500, Math.max(1, Math.round(opts.y ?? 1)))
-  const count = Math.min(50, Math.max(1, Math.round(opts.count ?? 1)))
-  const button = action === "wheel_up" ? 64 : action === "wheel_down" ? 65 : 0
-  const seqs: string[] = []
-  for (let i = 0; i < count; i++) seqs.push(`\u001b[<${button};${x};${y}M`)
-  if (action === "click") seqs.push(`\u001b[<0;${x};${y}m`)
-  for (let i = 0; i < seqs.length; i++) {
-    const hex = [...Buffer.from(seqs[i], "utf8")].map((b) => b.toString(16).padStart(2, "0"))
+  const seqs = buildMouseSequences(action, opts)
+  for (let i = 0; i < seqs.length; i += TUI_MOUSE_CHUNK) {
+    const hex = seqs
+      .slice(i, i + TUI_MOUSE_CHUNK)
+      .flatMap((s) => [...Buffer.from(s, "utf8")].map((b) => b.toString(16).padStart(2, "0")))
     const r = await tmux(["send-keys", "-H", "-t", session, ...hex], root, signal)
     if (r.code !== 0 || r.spawnError) return false
-    if (i < seqs.length - 1) await sleep(50)
+    if (i + TUI_MOUSE_CHUNK < seqs.length) await sleep(50)
   }
   touchTuiSession(session, root)
   return true

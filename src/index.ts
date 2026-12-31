@@ -1490,23 +1490,38 @@ function buildTools(state: State) {
         return jsonResult({ ok: false, session, screen: "", error: "total event key melebihi 200 (setelah repeat)" })
       }
     }
-    let mouseEvent: { action: "wheel_up" | "wheel_down" | "click"; x: number; y: number; count: number } | undefined
+    let mouseEvent: { action: "wheel_up" | "wheel_down" | "click" | "move"; x: number; y: number; count: number; button?: "left" | "middle" | "right" } | undefined
     if (input?.mouse !== undefined) {
       const m = (input.mouse ?? {}) as Record<string, unknown>
       const action = typeof m.action === "string" ? m.action : ""
-      if (action !== "wheel_up" && action !== "wheel_down" && action !== "click") {
+      if (action !== "wheel_up" && action !== "wheel_down" && action !== "click" && action !== "move") {
         return jsonResult({
           ok: false,
           session,
           screen: "",
-          error: 'mouse.action harus "wheel_up", "wheel_down", atau "click"',
+          error: 'mouse.action harus "wheel_up", "wheel_down", "click", atau "move"',
         })
       }
+      const buttonRaw = typeof m.button === "string" ? m.button : ""
+      if (buttonRaw && buttonRaw !== "left" && buttonRaw !== "middle" && buttonRaw !== "right") {
+        return jsonResult({
+          ok: false,
+          session,
+          screen: "",
+          error: 'mouse.button harus "left", "middle", atau "right"',
+        })
+      }
+      // Default koordinat = tengah sesi (bukan sudut 1,1): wilayah
+      // scroll/hover aplikasi nyata ada di tengah, bukan title bar.
+      const dimsNow = state.tuiSessions.get(session) ?? { cols: 80, rows: 24 }
+      const centerX = Math.max(1, Math.round(dimsNow.cols / 2))
+      const centerY = Math.max(1, Math.round(dimsNow.rows / 2))
       mouseEvent = {
         action,
-        x: clampInt(m.x, 1, 1, 500) ?? 1,
-        y: clampInt(m.y, 1, 1, 500) ?? 1,
+        x: clampInt(m.x, centerX, 1, 500) ?? centerX,
+        y: clampInt(m.y, centerY, 1, 500) ?? centerY,
         count: clampInt(m.count, 1, 1, 50) ?? 1,
+        ...(action === "click" ? { button: (buttonRaw || "left") as "left" | "middle" | "right" } : {}),
       }
     }
     if (!expandedKeys.length && !mouseEvent && input?.resize === undefined) {
@@ -1573,6 +1588,7 @@ function buildTools(state: State) {
       ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
       ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
       ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
+      ...(mouseEvent ? { mouse: mouseEvent } : {}),
       ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
       ...(out.truncated ? { truncated: true } : {}),
     })
@@ -4279,10 +4295,11 @@ export default Plugin.define({
             mouse: {
               type: "object",
               properties: {
-                action: { type: "string", enum: ["wheel_up", "wheel_down", "click"] },
-                x: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell column (default 1)" },
-                y: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell row (default 1)" },
-                count: { type: "integer", minimum: 1, maximum: 50, description: "Wheel notches (default 1)" },
+                action: { type: "string", enum: ["wheel_up", "wheel_down", "click", "move"] },
+                x: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell column (default: session center column)" },
+                y: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell row (default: session center row)" },
+                count: { type: "integer", minimum: 1, maximum: 50, description: "Wheel notches / repeated presses or motions (default 1)" },
+                button: { type: "string", enum: ["left", "middle", "right"], description: "Mouse button for click press+release (default left; click only)" },
               },
               required: ["action"],
               additionalProperties: false,

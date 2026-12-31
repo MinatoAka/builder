@@ -1064,3 +1064,26 @@ via CI; dua tes webfetch di atas juga dijalankan terarah lokal
 
 Suite cepat: tests 111, suites 22, pass 111, fail 0 (duration_ms
 29458.190353 lokal); typecheck bersih. Suite slow penuh hanya via CI.
+
+## v0.37.0 — mouse TUI diperdalam: tengah default, chunked, move + klik kanan/tengah
+
+- `builder_tui_keys` mouse: koordinat default kini tengah sesi
+  (bukan sudut 1,1 yang sering jatuh di title bar); aksi baru
+  `move` (motion SGR 1006 tanpa tombol) dan parameter `button`
+  untuk klik (`left`/`middle`/`right`, press+release). Hasil
+  menggemakan `mouse` yang benar-benar terkirim (aksi,
+  koordinat ter-resolve, count, button).
+- `buildMouseSequences` murni diekspor dari `src/tui.ts`
+  (sequence wheel 64/65, move 35, klik 0/1/2) dan
+  `sendTuiMouse` kini mengirim per-chunk 10 sequence per
+  panggilan tmux dengan jeda 50ms antar-chunk — count=50
+  berarti 5 spawn, bukan 50.
+- Test baru: unit sequence builder (1, cepat) + slow mouse
+  tembus tmux asli — move di tengah default (40x10 → 20,5),
+  klik kanan press+release, wheel_up 25 chunked utuh.
+  `docs/tools.md` diregenerasi (skema mouse berubah).
+
+Suite cepat: tests 112, suites 22, pass 112, fail 0 (duration_ms
+42641.611702 lokal); typecheck bersih. Suite slow (kini 50 test)
+penuh hanya via CI; dua tes mouse di atas dijalankan terarah
+lokal dengan tmux sungguhan.

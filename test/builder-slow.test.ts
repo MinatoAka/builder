@@ -422,6 +422,65 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("tui_keys mouse: koordinat tengah default, move, klik kanan, wheel chunked 25", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "mouse2.py")
+    fs.writeFileSync(
+      script,
+      [
+        "import os, sys, tty, time, re",
+        "tty.setraw(sys.stdin.fileno())",
+        'sys.stdout.write("\\x1b[?1000h\\x1b[?1002h\\x1b[?1003h\\x1b[?1006hREADY2\\n"); sys.stdout.flush()',
+        "os.set_blocking(0, False)",
+        "seen = []",
+        "end = time.time() + 20",
+        "while time.time() < end:",
+        "    try:",
+        "        data = os.read(0, 4096)",
+        "    except BlockingIOError:",
+        "        time.sleep(0.02); continue",
+        "    if not data:",
+        "        continue",
+        "    seen += [m.group(0).decode().replace('\\x1b', 'E') for m in re.finditer(rb'\\x1b\\[<\\d+;\\d+;\\d+[Mm]', data)]",
+        "    moves = seen.count('E[<35;20;5M')",
+        "    wheel = seen.count('E[<64;20;5M')",
+        "    right = 1 if 'E[<2;7;4m' in seen else 0",
+        "    if moves >= 2 and right and wheel >= 25:",
+        "        print(f'RESULT MOVES:{moves} RIGHT:{right} WHEEL:{wheel}', flush=True)",
+        "        break",
+        "time.sleep(30)",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["python3", script], cols: 40, rows: 10, waitMs: 4000, waitFor: "READY2" })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      const { parsed: mv } = await call("builder_tui_keys", { session: cap.session, mouse: { action: "move", count: 2 }, waitMs: 1200 })
+      assert.equal(mv.ok, true, JSON.stringify(mv))
+      assert.deepEqual(mv.mouse, { action: "move", x: 20, y: 5, count: 2 })
+      const { parsed: click } = await call("builder_tui_keys", { session: cap.session, mouse: { action: "click", button: "right", x: 7, y: 4 }, waitMs: 1200 })
+      assert.equal(click.ok, true, JSON.stringify(click))
+      assert.deepEqual(click.mouse, { action: "click", x: 7, y: 4, count: 1, button: "right" })
+      const { parsed: after } = await call("builder_tui_keys", {
+        session: cap.session,
+        mouse: { action: "wheel_up", count: 25 },
+        waitMs: 8000,
+        waitFor: "WHEEL:25",
+        stop: true,
+      })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.equal(after.condition_met, true)
+      assert.match(after.screen, /MOVES:2 RIGHT:1 WHEEL:25/)
+      assert.deepEqual(after.mouse, { action: "wheel_up", x: 20, y: 5, count: 25 })
+    } finally {
+      cleanup()
+    }
+  })
+
   test("auditTuiTheme: kontras pass/fail, ujung gradien terburuk, colorblind up/down", () => {
     assert.ok(contrastRatioHex("#ffffff", "#000000") > 20)
     const good = auditTuiTheme("bagus", {

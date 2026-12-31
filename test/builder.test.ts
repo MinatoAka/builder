@@ -27,7 +27,7 @@ import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
 import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
 import { CdpClient } from "../src/cdp.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -594,6 +594,21 @@ describe("plugin wiring + builder_write_file", () => {
     const { res } = await call("builder_tui_studio", { command: ["sleep", "1"], cols: 40, rows: 10, waitMs: 800, screenshot: false })
     assert.equal(needs(res.output), false, JSON.stringify(res.output))
     assert.equal(typeof res.output.ok, "boolean")
+  })
+
+  test("buildMouseSequences: wheel/click/move dengan tombol dan clamp benar", () => {
+    const E = "\u001b"
+    assert.deepEqual(buildMouseSequences("wheel_down", { x: 5, y: 3, count: 2 }), [`${E}[<65;5;3M`, `${E}[<65;5;3M`])
+    assert.deepEqual(buildMouseSequences("wheel_up", { x: 1, y: 1 }), [`${E}[<64;1;1M`])
+    assert.deepEqual(buildMouseSequences("click", { x: 7, y: 4 }), [`${E}[<0;7;4M`, `${E}[<0;7;4m`])
+    assert.deepEqual(buildMouseSequences("click", { x: 7, y: 4, button: "right" }), [`${E}[<2;7;4M`, `${E}[<2;7;4m`])
+    assert.deepEqual(buildMouseSequences("click", { x: 7, y: 4, button: "middle", count: 2 }), [
+      `${E}[<1;7;4M`,
+      `${E}[<1;7;4M`,
+      `${E}[<1;7;4m`,
+    ])
+    assert.deepEqual(buildMouseSequences("move", { x: 20, y: 5, count: 2 }), [`${E}[<35;20;5M`, `${E}[<35;20;5M`])
+    assert.deepEqual(buildMouseSequences("wheel_down", { x: 0, y: 9999, count: 999 }), Array(50).fill(`${E}[<65;1;500M`))
   })
 
   test("sendTuiKeys: satu panggilan tmux per key + jeda default anti-coalescing 100ms", async () => {
