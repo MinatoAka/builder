@@ -760,6 +760,12 @@ describe("builder_screenshot", () => {
     assert.ok(!("sessionId" in sent[1]))
     client.close()
   })
+
+  test("docs/tools.md tidak drift dari skema terdaftar (docs:check)", () => {
+    const script = path.join(BUILDER_ROOT, "scripts/generate-docs.mjs")
+    const out = execFileSync(process.execPath, [script, "--check"], { cwd: BUILDER_ROOT, encoding: "utf8", timeout: 120000 })
+    assert.match(out + out, /docs:check|mutakhir/)
+  })
 })
 
 describe("level 2: set_route / set_theme / list_files", () => {

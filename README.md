@@ -117,7 +117,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       110 test cepat + builder-slow.test.ts 49 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 159: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback-lightpanda-cdp + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
+├── test/builder.test.ts       111 test cepat + builder-slow.test.ts 49 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 160: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback-lightpanda-cdp + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
@@ -141,6 +141,7 @@ Detail lengkap ada di folder [`docs/`](docs/) — README ini sengaja hanya
 ringkasan. Isinya:
 
 - [Panduan Penggunaan](docs/panduan-penggunaan.md) — detail tiap tool, contoh input/output, workflow, contoh prompt
+- [Referensi Tool Terdaftar](docs/tools.md) — **digenerate otomatis** dari skema registrasi (`npm run docs:gen`); jangan edit manual, CI gagal bila drift (`docs:check`)
 - [Konfigurasi](docs/konfigurasi.md) — pendaftaran plugin, semua opsi + env, mematikan per proyek
 - [Arsitektur](docs/arsitektur.md) — alur internal tiap tool, keputusan desain, batasan
 - [Troubleshooting](docs/troubleshooting.md) — gejala umum dan perbaikan

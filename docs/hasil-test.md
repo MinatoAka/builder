@@ -1046,3 +1046,21 @@ Suite cepat: tests 110, suites 22, pass 110, fail 0 (duration_ms
 25327.100564 lokal); typecheck bersih. Suite slow penuh hanya
 via CI; dua tes webfetch di atas juga dijalankan terarah lokal
 (`BUILDER_TEST_SLOW=1` + pola nama) dengan Lightpanda sungguhan.
+
+## v0.36.0 — docs/tools.md digenerate otomatis + drift check CI
+
+- `docs/tools.md` kini hasil generate dari skema terdaftar
+  (`scripts/generate-docs.mjs` memuat plugin dengan ctx mock
+  pola test harness, lalu merender nama/deskripsi/input/output
+  44 tool) — pola sama dengan v-tui: output generate dikomit,
+  jangan edit manual.
+- `npm run docs:gen` menulis ulang; `npm run docs:check`
+  membandingkan isi dan exit 1 bila drift. CI menjalankannya
+  tepat sesudah `npm ci`, dan suite cepat punya tes penjaga
+  yang sama. Terbukti lokal: satu baris file generate dirusak
+  → `docs:check` exit 1 ("drift") → regen → hijau lagi.
+- README menautkan file generate tersebut; tabel ringkas README
+  tetap kurasi manual berbahasa Indonesia.
+
+Suite cepat: tests 111, suites 22, pass 111, fail 0 (duration_ms
+29458.190353 lokal); typecheck bersih. Suite slow penuh hanya via CI.
