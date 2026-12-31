@@ -5,6 +5,7 @@ import * as path from "node:path"
 import { spawn, type ChildProcess } from "node:child_process"
 import { StringDecoder } from "node:string_decoder"
 import { BROWSER_NOT_FOUND_ERROR, CHROME_BASE_ARGS, findBrowser } from "./screenshot.ts"
+import { LIGHTPANDA_NOT_FOUND_ERROR, buildLightpandaServeArgs, findLightpanda } from "./lightpanda.ts"
 import { childAlive, killProcessGroup } from "./process.ts"
 import { fetchWithTimeout } from "./http.ts"
 
@@ -85,7 +86,7 @@ interface Waiter {
   reject: (e: Error) => void
 }
 
-class CdpClient {
+export class CdpClient {
   private ws: any
   private nextId = 1
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
@@ -132,7 +133,7 @@ class CdpClient {
     this.listeners.clear()
   }
 
-  send(method: string, params: Record<string, unknown> = {}, timeoutMs = 15000): Promise<any> {
+  send(method: string, params: Record<string, unknown> = {}, timeoutMs = 15000, sessionId?: string): Promise<any> {
     if (this.closed) return Promise.reject(new Error("koneksi CDP ditutup"))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
@@ -150,7 +151,7 @@ class CdpClient {
         },
       })
       try {
-        this.ws.send(JSON.stringify({ id, method, params }))
+        this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
       } catch (err) {
         this.pending.delete(id)
         clearTimeout(timer)
@@ -219,10 +220,10 @@ async function killChild(child: ChildProcess): Promise<void> {
   await waitClosed(child, 2000)
 }
 
-export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
+async function runBrowserCore(opts: CdpOptions, kind: "chrome" | "lightpanda"): Promise<CdpResult> {
   if (opts.signal?.aborted) return { ok: false, error: "dibatalkan" }
-  const browser = findBrowser(opts.browserPath)
-  if (!browser) return { ok: false, error: BROWSER_NOT_FOUND_ERROR }
+  const browser = kind === "lightpanda" ? findLightpanda(opts.browserPath) : findBrowser(opts.browserPath)
+  if (!browser) return { ok: false, error: kind === "lightpanda" ? LIGHTPANDA_NOT_FOUND_ERROR : BROWSER_NOT_FOUND_ERROR }
 
   const deadline = Date.now() + Math.max(1000, opts.timeoutMs)
   const remaining = () => Math.max(250, deadline - Date.now())
@@ -231,6 +232,8 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
   let client: CdpClient | undefined
   let socket: any
   let profile: string | undefined
+  let sessionId: string | undefined
+  let targetId: string | undefined
   let spawnError: string | undefined
   let stderrTail = ""
   const stderrDecoder = new StringDecoder("utf8")
@@ -240,6 +243,9 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
   const cleanup = (): Promise<void> => {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
+        try {
+          if (targetId && client) await client.send("Target.closeTarget", { targetId }, 2000)
+        } catch {}
         try {
           client?.close()
         } catch {}
@@ -264,16 +270,27 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
   try {
     const port = await freePort()
     if (opts.signal?.aborted) throw new Error("dibatalkan")
-    profile = fs.mkdtempSync(path.join(os.tmpdir(), "builder-cdp-profile-"))
-    const args = [
-      ...CHROME_BASE_ARGS,
-      `--window-size=${opts.width},${opts.height}`,
-      `--remote-debugging-port=${port}`,
-      "--remote-debugging-address=127.0.0.1",
-      `--user-data-dir=${profile}`,
-      "about:blank",
-    ]
-    child = spawn(browser, args, { detached: true, stdio: ["ignore", "ignore", "pipe"] })
+    let args: string[]
+    if (kind === "lightpanda") {
+      args = buildLightpandaServeArgs(port)
+    } else {
+      profile = fs.mkdtempSync(path.join(os.tmpdir(), "builder-cdp-profile-"))
+      args = [
+        ...CHROME_BASE_ARGS,
+        `--window-size=${opts.width},${opts.height}`,
+        `--remote-debugging-port=${port}`,
+        "--remote-debugging-address=127.0.0.1",
+        `--user-data-dir=${profile}`,
+        "about:blank",
+      ]
+    }
+    child = spawn(browser, args, {
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+      // Telemetri upstream aktif secara default; jalur plugin tidak
+      // boleh menyetor pemakaian ke pihak ketiga secara diam-diam.
+      ...(kind === "lightpanda" ? { env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: "true" } } : {}),
+    })
     child.on("error", (err) => {
       spawnError = err.message
     })
@@ -296,18 +313,31 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
       if (spawnError) fail(`gagal menjalankan browser: ${spawnError}`)
       if (!childAlive(child)) fail("browser keluar sebelum debugging siap")
       try {
-        const targets = await fetchJson(
-          `http://127.0.0.1:${port}/json/list`,
-          Math.min(1000, remaining()),
-          opts.signal,
-        )
-        const page = (Array.isArray(targets) ? targets : []).find(
-          (t: any) => t?.type === "page" && t?.webSocketDebuggerUrl,
-        )
-        if (page) {
-          wsUrl = page.webSocketDebuggerUrl
-          break
+        if (kind === "lightpanda") {
+          // Lightpanda: /json/list selalu kosong; endpoint browser-level
+          // (WebSocketDebuggerUrl) ada di /json/version.
+          const version = await fetchJson(
+            `http://127.0.0.1:${port}/json/version`,
+            Math.min(1000, remaining()),
+            opts.signal,
+          )
+          if (typeof version?.webSocketDebuggerUrl === "string" && version.webSocketDebuggerUrl) {
+            wsUrl = version.webSocketDebuggerUrl
+          }
+        } else {
+          const targets = await fetchJson(
+            `http://127.0.0.1:${port}/json/list`,
+            Math.min(1000, remaining()),
+            opts.signal,
+          )
+          const page = (Array.isArray(targets) ? targets : []).find(
+            (t: any) => t?.type === "page" && t?.webSocketDebuggerUrl,
+          )
+          if (page) {
+            wsUrl = page.webSocketDebuggerUrl
+          }
         }
+        if (wsUrl) break
       } catch (e) {
         if (opts.signal?.aborted) throw new Error("dibatalkan")
         if (spawnError) fail(`gagal menjalankan browser: ${spawnError}`)
@@ -338,13 +368,22 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
     if (opts.signal?.aborted) throw new Error("dibatalkan")
     client = new CdpClient(socket)
 
-    await client.send("Page.enable", {}, remaining())
-    await client.send("Runtime.enable", {}, remaining())
+    if (kind === "lightpanda") {
+      const created = await client.send("Target.createTarget", { url: "about:blank" }, remaining())
+      targetId = typeof created?.targetId === "string" ? created.targetId : undefined
+      if (!targetId) throw new Error("Target.createTarget tidak mengembalikan targetId")
+      const attached = await client.send("Target.attachToTarget", { targetId, flatten: true }, remaining())
+      sessionId = typeof attached?.sessionId === "string" ? attached.sessionId : undefined
+      if (!sessionId) throw new Error("Target.attachToTarget tidak mengembalikan sessionId")
+    }
+
+    await client.send("Page.enable", {}, remaining(), sessionId)
+    await client.send("Runtime.enable", {}, remaining(), sessionId)
     const networkEntries: CdpNetworkEntry[] = []
     let offNetwork: (() => void) | undefined
     const inFlight = new Set<string>()
     if (opts.collectNetwork || opts.waitUntil === "networkidle") {
-      await client.send("Network.enable", {}, remaining())
+      await client.send("Network.enable", {}, remaining(), sessionId)
       if (opts.waitUntil === "networkidle") {
         client.on("Network.requestWillBeSent", (p: any) => {
           if (typeof p?.requestId === "string") inFlight.add(p.requestId)
@@ -416,6 +455,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
           "Emulation.setEmulatedMedia",
           { features: [{ name: "prefers-color-scheme", value: opts.colorScheme }] },
           remaining(),
+          sessionId,
         )
       } catch (err) {
         throw new Error(`gagal menerapkan tema ${opts.colorScheme}: ${(err as Error).message}`)
@@ -423,7 +463,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
     }
 
     const loaded = client.waitFor("Page.loadEventFired", remaining())
-    const nav = await client.send("Page.navigate", { url: opts.url }, remaining())
+    const nav = await client.send("Page.navigate", { url: opts.url }, remaining(), sessionId)
     if (nav?.errorText) throw new Error(`navigasi gagal: ${nav.errorText}`)
     await loaded.catch(async () => {
       if (opts.signal?.aborted) throw new Error("dibatalkan")
@@ -431,6 +471,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
         "Runtime.evaluate",
         { expression: "document.readyState", returnByValue: true },
         remaining(),
+        sessionId,
       )
       if (r?.result?.value !== "complete" && r?.result?.value !== "interactive") {
         throw new Error(`halaman tidak selesai dimuat: ${opts.url}`)
@@ -471,7 +512,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
         if (opts.signal?.aborted || cancelSeen) throw new Error("dibatalkan")
         let ready = false
         try {
-          const r = await client.send("Runtime.evaluate", { expression: stage.expr, returnByValue: true }, remaining())
+          const r = await client.send("Runtime.evaluate", { expression: stage.expr, returnByValue: true }, remaining(), sessionId)
           ready = !!r?.result?.value
         } catch {
           ready = false // konteks halaman belum siap; polling lanjut sampai batas tahap
@@ -486,6 +527,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
       "Runtime.evaluate",
       { expression: opts.expression, returnByValue: true, awaitPromise: true },
       remaining(),
+      sessionId,
     )
     if (evaluated?.exceptionDetails) {
       const detail =
@@ -507,4 +549,19 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
     opts.signal?.removeEventListener("abort", onAbort)
     await cleanup()
   }
+}
+
+/** Chrome/Chromium headless via remote-debugging-port (perilaku lama, tak berubah). */
+export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
+  return runBrowserCore(opts, "chrome")
+}
+
+/**
+ * Lightpanda via server CDP bawaannya (`lightpanda serve`): endpoint
+ * browser-level dari /json/version, halaman lewat
+ * Target.createTarget + attachToTarget (flatten). opts.browserPath
+ * di sini adalah path biner lightpanda (fallback: env/PATH/~/.local/bin).
+ */
+export async function runInLightpanda(opts: CdpOptions): Promise<CdpResult> {
+  return runBrowserCore(opts, "lightpanda")
 }

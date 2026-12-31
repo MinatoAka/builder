@@ -1016,3 +1016,33 @@ Suite cepat: tests 106, suites 22, pass 106, fail 0 (duration_ms
 
 Suite cepat: tests 107, suites 22, pass 107, fail 0 (duration_ms
 48601.938836 lokal); typecheck bersih. Suite slow hanya via CI.
+
+## v0.35.0 — webfetch: fallback Cloudflare Chromium diganti Lightpanda (CDP)
+
+- Jalur render satu-satunya pada fallback challenge
+  `builder_webfetch` kini Lightpanda via CDP (`src/lightpanda.ts`
+  menemukan biner via opsi `lightpandaPath` → env
+  `BUILDER_LIGHTPANDA` → PATH → `~/.local/bin`; `src/cdp.ts`
+  menjalankan `lightpanda serve`, menghubungkan WebSocket
+  browser-level dari `/json/version`, lalu
+  `Target.createTarget` + `Target.attachToTarget` (flatten)
+  dengan routing sessionId). Chromium dicabut dari webfetch;
+  tanpa Lightpanda hasil direct dikembalikan dengan error
+  terstruktur (dan handoff bila challenge memang tak reda),
+  `via` kini `direct|lightpanda`. Opsi plugin baru:
+  `lightpandaPath`.
+- Klien CDP kini session-aware (`CdpClient.send(..., sessionId?)`);
+  satu core bersama Chrome/Lightpanda (`runInBrowser` /
+  `runInLightpanda`) — logika navigasi/wait/evaluate tidak
+  diduplikasi.
+- Test baru cepat (3): findLightpanda tidak pernah throw,
+  argumen serve loopback, sessionId hanya terkirim bila
+  diberikan. Dua tes slow webfetch kini berbahasa Lightpanda
+  (server membedakan UA Lightpanda; challenge tak reda →
+  handoff), terverifikasi lokal terarah dengan biner asli:
+  fallback 552ms, handoff 15,7 dtk.
+
+Suite cepat: tests 110, suites 22, pass 110, fail 0 (duration_ms
+25327.100564 lokal); typecheck bersih. Suite slow penuh hanya
+via CI; dua tes webfetch di atas juga dijalankan terarah lokal
+(`BUILDER_TEST_SLOW=1` + pola nama) dengan Lightpanda sungguhan.

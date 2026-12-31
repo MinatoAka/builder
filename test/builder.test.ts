@@ -25,6 +25,8 @@ import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
+import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
+import { CdpClient } from "../src/cdp.ts"
 import { ansiColorStats, auditTuiText, auditTuiTheme, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -728,6 +730,35 @@ describe("builder_screenshot", () => {
   test("findBrowser mengembalikan string path atau undefined, tidak pernah throw", () => {
     const found = findBrowser("/tidak/ada/chrome-builder-test")
     assert.ok(found === undefined || typeof found === "string")
+  })
+
+  test("findLightpanda mengembalikan string path atau undefined, tidak pernah throw", () => {
+    const found = findLightpanda("/tidak/ada/lightpanda-builder-test")
+    assert.ok(found === undefined || typeof found === "string")
+  })
+
+  test("argumen serve Lightpanda mengikat loopback di port yang diminta", () => {
+    assert.deepEqual(buildLightpandaServeArgs(9229), ["serve", "--host", "127.0.0.1", "--port", "9229", "--log-level", "error"])
+    assert.deepEqual(buildLightpandaServeArgs(0), ["serve", "--host", "127.0.0.1", "--port", "9222", "--log-level", "error"])
+  })
+
+  test("CdpClient menyertakan sessionId hanya bila diberikan (model sesi Lightpanda)", async () => {
+    const sent: any[] = []
+    const ws: any = {
+      send: (s: string) => {
+        const m = JSON.parse(s)
+        sent.push(m)
+        queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify({ id: m.id, result: { ok: true } }) }))
+      },
+    }
+    const client = new CdpClient(ws)
+    const withSession = await client.send("Page.enable", {}, 5000, "SID-1")
+    assert.deepEqual(withSession, { ok: true })
+    assert.equal(sent[0].sessionId, "SID-1")
+    assert.equal(sent[0].method, "Page.enable")
+    await client.send("Page.enable", {}, 5000)
+    assert.ok(!("sessionId" in sent[1]))
+    client.close()
   })
 })
 

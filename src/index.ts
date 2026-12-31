@@ -33,7 +33,7 @@ import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
 import { clampScreenshotSize, findExecutable, takeScreenshot } from "./screenshot.ts"
-import { runInBrowser } from "./cdp.ts"
+import { runInBrowser, runInLightpanda } from "./cdp.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { clampWsDurationMs, clampWsMaxFrames, probeWebSocket } from "./ws-probe.ts"
 import { listProjectFiles } from "./files.ts"
@@ -74,6 +74,8 @@ export interface BuilderOptions {
   previewPort?: number
   previewTimeoutMs: number
   browserPath?: string
+  /** Path biner Lightpanda untuk fallback render builder_webfetch (default: env BUILDER_LIGHTPANDA → PATH → ~/.local/bin). */
+  lightpandaPath?: string
   screenshotWidth: number
   screenshotHeight: number
   screenshotTimeoutMs: number
@@ -192,6 +194,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     previewPort: port,
     previewTimeoutMs: num(o.previewTimeoutMs, 15000),
     browserPath: typeof o.browserPath === "string" && o.browserPath.trim() ? o.browserPath.trim() : undefined,
+    lightpandaPath: typeof o.lightpandaPath === "string" && o.lightpandaPath.trim() ? o.lightpandaPath.trim() : undefined,
     screenshotWidth: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).width,
     screenshotHeight: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).height,
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
@@ -3360,6 +3363,17 @@ function buildTools(state: State) {
           `${r.headers.server ?? ""} ${r.text.slice(0, 4000)}`,
         )
       if (challenged && input?.browserFallback !== false) {
+        const challengeHandoff = {
+          state: "waiting_on_user",
+          reason: "cloudflare_challenge",
+          message: "Selesaikan challenge di browser, lalu panggil ulang builder_webfetch untuk URL yang sama",
+          resume: { tool: "builder_webfetch", url },
+        }
+        // Satu-satunya mesin render jalur ini: Lightpanda via CDP
+        // (runInLightpanda). Chromium sudah dicabut dari webfetch
+        // (pemilik menghapus paketnya) — bila Lightpanda tidak
+        // terpasang/gagal, hasil direct apa adanya dikembalikan dengan
+        // error terstruktur, bukan diam-diam kosong.
         const browserExpr = `(() => ({
           title: document.title || "",
           url: location.href,
@@ -3373,18 +3387,13 @@ function buildTools(state: State) {
           const isChallenged = /just a moment|checking your browser|cloudflare/i.test(title) || /challenges\\.cloudflare\\.com|cf-chl|enable javascript and cookies/i.test(head);
           return document.readyState === "complete" && !isChallenged;
         })()`
-        const challengeHandoff = {
-          state: "waiting_on_user",
-          reason: "cloudflare_challenge",
-          message: "Selesaikan challenge di browser, lalu panggil ulang builder_webfetch untuk URL yang sama",
-          resume: { tool: "builder_webfetch", url },
-        }
-        const br = await runInBrowser({
+        const fallbackTimeoutMs = Math.max(30000, clampInt(input?.timeoutMs, 30000, 1000, 120000) ?? 30000)
+        const br = await runInLightpanda({
           url,
           width: 1280,
           height: 800,
-          timeoutMs: Math.max(30000, clampInt(input?.timeoutMs, 30000, 1000, 120000) ?? 30000),
-          browserPath: options.browserPath,
+          timeoutMs: fallbackTimeoutMs,
+          browserPath: options.lightpandaPath,
           signal: ctx?.signal,
           expression: browserExpr,
           waitForFunction: challengeClearedExpr,
@@ -3417,7 +3426,7 @@ function buildTools(state: State) {
           ok: !stillChallenged,
           status: stillChallenged ? r.status : 200,
           url: typeof val.url === "string" && val.url ? val.url : r.url,
-          content_type: "text/html; rendered by headless browser",
+          content_type: "text/html; rendered by Lightpanda",
           headers: r.headers,
           text,
           truncated: fullText.length > maxBytes,
@@ -3425,7 +3434,7 @@ function buildTools(state: State) {
           redirects: r.redirects,
           duration_ms: r.durationMs,
           attempt_ms: r.attemptMs,
-          via: "browser",
+          via: "lightpanda",
           ...(stillChallenged ? { handoff: challengeHandoff, error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
         })
       }
@@ -4876,7 +4885,7 @@ export default Plugin.define({
       editor.add({
         name: "webfetch",
         description:
-          "GET-only URL fetch optimized for model context: retries+backoff (network/429/502/503/504), total/per-attempt timeouts, per-host rate limit, cookie jar, bounded redirects, byte cap. Cloudflare challenge: one headless-Chromium retry (browserFallback:false disables). Returns status, final URL, headers, text (markdown|text|html) + via:direct|browser. URL credentials rejected; no JS executed (scripts stripped); uncleared Cloudflare challenges return a structured handoff (waiting_on_user) for manual completion and retry.",
+          "GET-only URL fetch optimized for model context: retries+backoff (network/429/502/503/504), total/per-attempt timeouts, per-host rate limit, cookie jar, bounded redirects, byte cap. Cloudflare challenge: one rendered retry via Lightpanda over CDP when installed (browserFallback:false disables; without Lightpanda the direct result is returned with a structured error). Returns status, final URL, headers, text (markdown|text|html) + via:direct|lightpanda. URL credentials rejected; direct path executes no JS (scripts stripped); uncleared Cloudflare challenges return a structured handoff (waiting_on_user) for manual completion and retry.",
         input: {
           type: "object",
           properties: {
@@ -4891,7 +4900,7 @@ export default Plugin.define({
             maxBytes: { type: "integer", minimum: 1024, maximum: 2000000 },
             userAgent: { type: "string" },
             headers: { type: "object", additionalProperties: { type: "string" } },
-            browserFallback: { type: "boolean", description: "On a detected Cloudflare challenge (403/429/503), retry once via headless Chromium and wait out the challenge (default true; needs a local browser)" },
+            browserFallback: { type: "boolean", description: "On a detected Cloudflare challenge (403/429/503), retry once via Lightpanda (CDP) and wait out the challenge (default true; needs a local lightpanda binary)" },
           },
           required: ["url"],
           additionalProperties: false,

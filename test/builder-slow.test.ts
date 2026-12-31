@@ -1469,11 +1469,11 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
-  test("builder_webfetch: challenge Cloudflare jatuh ke fallback browser headless", async () => {
+  test("builder_webfetch: challenge Cloudflare jatuh ke fallback Lightpanda (CDP)", async () => {
     const { default: http } = await import("node:http")
     const server = http.createServer((req, res) => {
       const ua = String(req.headers["user-agent"] ?? "")
-      if (/HeadlessChrome/.test(ua)) {
+      if (/Lightpanda/.test(ua)) {
         res.writeHead(200, { "content-type": "text/html" })
         res.end("<html><head><title>Asli</title></head><body><h1>Konten Asli Lolos</h1></body></html>")
         return
@@ -1485,9 +1485,9 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     try {
       const { call } = await loadPlugin(tempRoot())
       const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
-      if (parsed.via === "direct" && /fallback browser gagal/.test(parsed.error ?? "")) return // tanpa browser terinstall
+      if (parsed.via === "direct" && /fallback browser gagal/.test(parsed.error ?? "")) return // tanpa lightpanda terinstall
       assert.equal(parsed.ok, true, JSON.stringify(parsed))
-      assert.equal(parsed.via, "browser")
+      assert.equal(parsed.via, "lightpanda")
       assert.match(parsed.text, /Konten Asli Lolos/)
     } finally {
       server.close()
@@ -1504,7 +1504,7 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     try {
       const { call } = await loadPlugin(tempRoot())
       const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
-      if (parsed.via === "direct" && /browser/i.test(String(parsed.error ?? "")) && !parsed.handoff) return // tanpa browser lokal
+      if (parsed.via === "direct" && /browser/i.test(String(parsed.error ?? "")) && !parsed.handoff) return // tanpa lightpanda lokal
       assert.equal(parsed.ok, false, JSON.stringify(parsed))
       assert.equal(parsed.handoff?.state, "waiting_on_user")
       assert.equal(parsed.handoff?.reason, "cloudflare_challenge")

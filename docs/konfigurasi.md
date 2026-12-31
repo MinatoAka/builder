@@ -87,6 +87,7 @@ Contoh lengkap:
         "previewPort": 5173,
         "previewTimeoutMs": 15000,
         "browserPath": "/usr/bin/chromium",
+        "lightpandaPath": "/root/.local/bin/lightpanda",
         "screenshotWidth": 1280,
         "screenshotHeight": 800,
         "screenshotTimeoutMs": 30000
