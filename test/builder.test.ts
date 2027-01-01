@@ -27,7 +27,6 @@ import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
 import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
 import { CdpClient } from "../src/cdp.ts"
-import { runViaVpandaHelper } from "../src/vpanda-helper.ts"
 import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -2554,87 +2553,5 @@ describe("detectTuiPreset (TUI Studio)", () => {
     assert.ok(types.includes("placeholder_copy"), JSON.stringify(r.issues))
     assert.ok(types.includes("generic_ai_copy"), JSON.stringify(r.issues))
     assert.ok(types.includes("emoji_icon"), JSON.stringify(r.issues))
-  })
-})
-
-describe("vpanda-helper (jalur opt-in runInLightpanda)", () => {
-  function fakeHelper(): string {
-    const dir = tempRoot()
-    const fake = path.join(dir, "fake-helper.mjs")
-    fs.writeFileSync(
-      fake,
-      [
-        "#!/usr/bin/env node",
-        'import readline from "node:readline"',
-        "const rl = readline.createInterface({ input: process.stdin })",
-        "const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')",
-        "for await (const line of rl) {",
-        "  if (!line.trim()) continue",
-        "  const req = JSON.parse(line)",
-        "  const ok = (result) => send({ id: req.id, ok: true, result })",
-        "  const err = (error) => send({ id: req.id, ok: false, error })",
-        "  switch (req.op) {",
-        '    case "launch": ok({ backend: "lightpanda" }); break',
-        "    case \"new_page\": ok({ page: 1 }); break",
-        "    case \"goto\": ok({ url: req.url }); break",
-        '    case "wait_for_selector": ok(null); break',
-        '    case "wait_for_function":',
-        '      if (process.env.FAKE_FAIL_WAIT === "1") err("timeout waiting for function X after 15000ms"); else ok(null)',
-        "      break",
-        '    case "evaluate_any": ok("Example Domain"); break',
-        '    case "wait_for_network_idle": ok(null); break',
-        '    case "emulate_color_scheme": err("emulate not supported by backend lightpanda (capability)"); break',
-        '    case "network_log": ok({ entries: [{ request_id: "r1", url: "https://example.com/", method: "GET", status: 200, mime_type: "text/html", resource_type: "Document", headers: { "x-frame-options": "DENY" }, set_cookie_names: ["a"], set_cookie_attrs: ["a=1"], timestamp: 123.5 }] }); break',
-        '    case "close": ok(null); break',
-        '    default: err("unknown op: " + req.op)',
-        "  }",
-        "}",
-        "",
-      ].join("\n"),
-    )
-    fs.chmodSync(fake, 0o755)
-    return fake
-  }
-
-  const baseOpts = {
-    url: "https://example.com",
-    width: 1280,
-    height: 800,
-    timeoutMs: 10000,
-    expression: "document.title",
-  }
-
-  test("petakan evaluate_any + network_log ke bentuk CdpResult", async () => {
-    const res = await runViaVpandaHelper(fakeHelper(), { ...baseOpts, collectNetwork: true })
-    assert.equal(res.ok, true)
-    if (!res.ok) return
-    assert.equal(res.value, "Example Domain")
-    assert.equal(res.network?.length, 1)
-    assert.equal(res.network?.[0].headers["x-frame-options"], "DENY")
-    assert.deepEqual(res.network?.[0].setCookieNames, ["a"])
-    assert.equal(res.network?.[0].timestamp, 123.5)
-  })
-
-  test("timeout waitForFunction dipetakan ke teks yang dikenali webfetch", async () => {
-    process.env.FAKE_FAIL_WAIT = "1"
-    try {
-      const res = await runViaVpandaHelper(fakeHelper(), { ...baseOpts, waitForFunction: "window.__ready === true" })
-      assert.equal(res.ok, false)
-      if (!res.ok) assert.match(res.error, /waitForFunction timeout/)
-    } finally {
-      delete process.env.FAKE_FAIL_WAIT
-    }
-  })
-
-  test("gagal emulate berubah jadi error tema", async () => {
-    const res = await runViaVpandaHelper(fakeHelper(), { ...baseOpts, colorScheme: "dark" })
-    assert.equal(res.ok, false)
-    if (!res.ok) assert.match(res.error, /gagal menerapkan tema dark/)
-  })
-
-  test("biner helper tidak ada menghasilkan error terstruktur, bukan throw", async () => {
-    const res = await runViaVpandaHelper("/nonexistent/vpanda-helper", baseOpts)
-    assert.equal(res.ok, false)
-    if (!res.ok) assert.match(res.error, /vpanda-helper/)
   })
 })

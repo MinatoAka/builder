@@ -6,7 +6,6 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { StringDecoder } from "node:string_decoder"
 import { BROWSER_NOT_FOUND_ERROR, CHROME_BASE_ARGS, findBrowser } from "./screenshot.ts"
 import { LIGHTPANDA_NOT_FOUND_ERROR, buildLightpandaServeArgs, findLightpanda } from "./lightpanda.ts"
-import { runViaVpandaHelper } from "./vpanda-helper.ts"
 import { childAlive, killProcessGroup } from "./process.ts"
 import { fetchWithTimeout } from "./http.ts"
 
@@ -21,13 +20,6 @@ export interface CdpOptions {
   colorScheme?: string
   timeoutMs: number
   browserPath?: string
-  /**
-   * Path biner vpanda-helper (repo v-panda, protokol stdio JSON).
-   * Bila diset, runInLightpanda memakai helper itu alih-alih klien
-   * CDP TS di file ini. Default kosong = jalur TS lama, perilaku
-   * tak berubah.
-   */
-  vpandaHelperPath?: string
   signal?: AbortSignal
   /** expression JS yang dievaluasi setelah halaman selesai dimuat */
   expression: string
@@ -569,12 +561,7 @@ export async function runInBrowser(opts: CdpOptions): Promise<CdpResult> {
  * browser-level dari /json/version, halaman lewat
  * Target.createTarget + attachToTarget (flatten). opts.browserPath
  * di sini adalah path biner lightpanda (fallback: env/PATH/~/.local/bin).
- * Bila opts.vpandaHelperPath diset, seluruh alur diserahkan ke
- * vpanda-helper (lihat vpanda-helper.ts).
  */
 export async function runInLightpanda(opts: CdpOptions): Promise<CdpResult> {
-  if (opts.vpandaHelperPath) {
-    return runViaVpandaHelper(opts.vpandaHelperPath, opts)
-  }
   return runBrowserCore(opts, "lightpanda")
 }

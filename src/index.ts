@@ -76,8 +76,6 @@ export interface BuilderOptions {
   browserPath?: string
   /** Path biner Lightpanda untuk fallback render builder_webfetch (default: env BUILDER_LIGHTPANDA → PATH → ~/.local/bin). */
   lightpandaPath?: string
-  /** Path biner vpanda-helper untuk jalur Lightpanda builder_webfetch (default kosong = CDP TS bawaan builder). */
-  vpandaHelperPath?: string
   screenshotWidth: number
   screenshotHeight: number
   screenshotTimeoutMs: number
@@ -197,7 +195,6 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     previewTimeoutMs: num(o.previewTimeoutMs, 15000),
     browserPath: typeof o.browserPath === "string" && o.browserPath.trim() ? o.browserPath.trim() : undefined,
     lightpandaPath: typeof o.lightpandaPath === "string" && o.lightpandaPath.trim() ? o.lightpandaPath.trim() : undefined,
-    vpandaHelperPath: typeof o.vpandaHelperPath === "string" && o.vpandaHelperPath.trim() ? o.vpandaHelperPath.trim() : undefined,
     screenshotWidth: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).width,
     screenshotHeight: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).height,
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
@@ -3413,7 +3410,6 @@ function buildTools(state: State) {
           height: 800,
           timeoutMs: fallbackTimeoutMs,
           browserPath: options.lightpandaPath,
-          vpandaHelperPath: options.vpandaHelperPath,
           signal: ctx?.signal,
           expression: browserExpr,
           waitForFunction: challengeClearedExpr,
