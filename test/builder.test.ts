@@ -758,6 +758,7 @@ describe("builder_screenshot", () => {
     const file = path.join(dir, "vpanda-helper")
     const body = [
       "#!" + process.execPath,
+      "const fs = require('fs');",
       "let buf = '', pageUrl = '';",
       "const mode = " + JSON.stringify(mode) + ";",
       "process.stdin.setEncoding('utf8');",
@@ -768,6 +769,7 @@ describe("builder_screenshot", () => {
       "    const line = buf.slice(0, i); buf = buf.slice(i + 1);",
       "    if (!line.trim()) continue;",
       "    const req = JSON.parse(line);",
+      "    if (process.env.VPANDA_FAKE_LOG) fs.appendFileSync(process.env.VPANDA_FAKE_LOG, JSON.stringify(req) + '\\n');",
       "    const send = (ok, result, error) => process.stdout.write(JSON.stringify({ id: req.id, ok, result, error }) + '\\n');",
       "    if (mode === 'hang' && req.op === 'launch') continue;",
       "    if (mode === 'fail-goto' && req.op === 'goto') { send(false, null, 'goto gagal contoh'); continue; }",
@@ -834,6 +836,31 @@ describe("builder_screenshot", () => {
     assert.equal(r.ok, false)
     if (!r.ok) assert.match(r.error, /timeout/i)
     assert.ok(elapsed < 8000, `elapsed=${elapsed}ms`)
+  })
+
+  test("fetchViaVpanda: backend chromium + binary diteruskan ke op launch helper", async () => {
+    const helper = writeFakeVpandaHelper("ok")
+    const logFile = path.join(path.dirname(helper), "launch.log")
+    const prevLog = process.env.VPANDA_FAKE_LOG
+    process.env.VPANDA_FAKE_LOG = logFile
+    try {
+      const r = await fetchViaVpanda({
+        url: "https://contoh.test/halaman",
+        timeoutMs: 15000,
+        helperPath: helper,
+        engineBinary: "/bin/chromium-contoh",
+        backend: "chromium",
+        expression: "({})",
+      })
+      assert.equal(r.ok, true, JSON.stringify(r))
+    } finally {
+      if (prevLog === undefined) delete process.env.VPANDA_FAKE_LOG
+      else process.env.VPANDA_FAKE_LOG = prevLog
+    }
+    const logged = JSON.parse(fs.readFileSync(logFile, "utf8").trim().split("\n")[0])
+    assert.equal(logged.op, "launch")
+    assert.equal(logged.backend, "chromium")
+    assert.equal(logged.binary, "/bin/chromium-contoh")
   })
 
   test("argumen serve Lightpanda mengikat loopback di port yang diminta", () => {

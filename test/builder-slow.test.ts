@@ -1553,6 +1553,61 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
     }
   })
 
+  test("builder_webfetch: Lightpanda gagal di semua jalur -> fallback Chromium via vpanda-helper", async () => {
+    const { default: http } = await import("node:http")
+    const server = http.createServer((_req, res) => {
+      res.writeHead(403, { "content-type": "text/html", server: "cloudflare" })
+      res.end("<html><head><title>Just a moment...</title></head><body>challenges.cloudflare.com — enable javascript and cookies</body></html>")
+    })
+    const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port)))
+    // Helper palsu: backend lightpanda gagal di goto, backend chromium sukses.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpanda-fake-chromium-"))
+    const fakeHelper = path.join(dir, "vpanda-helper")
+    const fakeBody = [
+      "#!" + process.execPath,
+      "let buf = '', pageUrl = '', backend = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  buf += chunk;",
+      "  let i;",
+      "  while ((i = buf.indexOf('\\n')) >= 0) {",
+      "    const line = buf.slice(0, i); buf = buf.slice(i + 1);",
+      "    if (!line.trim()) continue;",
+      "    const req = JSON.parse(line);",
+      "    const send = (ok, result, error) => process.stdout.write(JSON.stringify({ id: req.id, ok, result, error }) + '\\n');",
+      "    if (req.op === 'launch') { backend = req.backend || 'lightpanda'; send(true, { backend }); }",
+      "    else if (req.op === 'new_page') send(true, { page: 1 });",
+      "    else if (req.op === 'goto') {",
+      "      if (backend !== 'chromium') { send(false, null, 'backend lightpanda contoh gagal'); continue; }",
+      "      pageUrl = req.url; send(true, { url: pageUrl });",
+      "    }",
+      "    else if (req.op === 'evaluate_any') send(true, { title: 'Asli', url: pageUrl, html: '<html><body><h1>Konten Asli Lolos</h1></body></html>', text: 'Konten Asli Lolos' });",
+      "    else if (req.op === 'close') { send(true, null); process.exit(0); }",
+      "    else send(true, null);",
+      "  }",
+      "});",
+      "",
+    ].join("\n")
+    fs.writeFileSync(fakeHelper, fakeBody)
+    fs.chmodSync(fakeHelper, 0o755)
+    const dummyChromium = path.join(dir, "chromium")
+    fs.writeFileSync(dummyChromium, "#!/bin/sh\nexit 1\n")
+    fs.chmodSync(dummyChromium, 0o755)
+    try {
+      const { call } = await loadPlugin(tempRoot(), {
+        vpandaHelperPath: fakeHelper,
+        lightpandaPath: "/tidak/ada/lightpanda",
+        browserPath: dummyChromium,
+      })
+      const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
+      assert.equal(parsed.ok, true, JSON.stringify(parsed))
+      assert.equal(parsed.via, "vpanda-chromium", JSON.stringify(parsed))
+      assert.match(parsed.text, /Konten Asli Lolos/)
+    } finally {
+      server.close()
+    }
+  })
+
   test("builder_webfetch: challenge yang tak reda menghasilkan handoff waiting_on_user", async () => {
     const { default: http } = await import("node:http")
     const server = http.createServer((_req, res) => {

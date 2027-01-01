@@ -32,7 +32,7 @@ import { auditDependencies } from "./deps.ts"
 import { checkPainter } from "./painter.ts"
 import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
-import { clampScreenshotSize, findExecutable, takeScreenshot } from "./screenshot.ts"
+import { clampScreenshotSize, findBrowser, findExecutable, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser, runInLightpanda } from "./cdp.ts"
 import { fetchViaVpanda, findVpandaHelper } from "./vpanda.ts"
 import { findLightpanda } from "./lightpanda.ts"
@@ -78,7 +78,7 @@ export interface BuilderOptions {
   browserPath?: string
   /** Path biner Lightpanda untuk fallback render builder_webfetch (default: env BUILDER_LIGHTPANDA → PATH → ~/.local/bin). */
   lightpandaPath?: string
-  /** Path vpanda-helper (V) untuk jalur render pertama builder_webfetch; bila ditemukan, challenge Cloudflare dirender lewat v-panda dulu, gagal/absen jatuh ke CDP TS lama (default: env BUILDER_VPANDA_HELPER → PATH → ~/.local/bin). */
+  /** Path vpanda-helper (V) untuk jalur render builder_webfetch; bila ditemukan, challenge Cloudflare dirender lewat v-panda dulu (backend lightpanda, lalu CDP TS lama, terakhir backend chromium bila binernya ada), gagal/absen jatuh ke jalur berikutnya (default: env BUILDER_VPANDA_HELPER → PATH → ~/.local/bin). */
   vpandaHelperPath?: string
   screenshotWidth: number
   screenshotHeight: number
@@ -3390,14 +3390,13 @@ function buildTools(state: State) {
           message: "Selesaikan challenge di browser, lalu panggil ulang builder_webfetch untuk URL yang sama",
           resume: { tool: "builder_webfetch", url },
         }
-        // Mesin render jalur ini: v-panda-helper (bila ditemukan)
-        // lebih dulu — helper V resmi proyek v-panda yang sudah
-        // menangani CDP + fallback evaluate-first + backend
-        // Lightpanda/Chromium — lalu CDP TS lama (runInLightpanda)
-        // sebagai fallback fail-open. Chromium langsung sudah
-        // dicabut dari webfetch (pemilik menghapus paketnya);
-        // helper tetap default backend lightpanda. Bila keduanya
-        // gagal/absen, hasil direct dikembalikan dengan error
+        // Mesin render jalur ini, berurutan: v-panda-helper
+        // (bila ditemukan) backend lightpanda lebih dulu — helper V
+        // resmi proyek v-panda yang sudah menangani CDP + fallback
+        // evaluate-first — lalu CDP TS lama (runInLightpanda)
+        // fail-open, lalu (bila biner Chromium ditemukan) helper
+        // yang sama dengan backend chromium. Bila semua gagal/
+        // absen, hasil direct dikembalikan dengan error
         // terstruktur, bukan diam-diam kosong.
         const browserExpr = `(() => ({
           title: document.title || "",
@@ -3417,7 +3416,7 @@ function buildTools(state: State) {
           | { ok: true; value: { title?: string; url?: string; html?: string; text?: string } }
           | { ok: false; error: string }
         let rendered: RenderOutcome | undefined
-        let via: "vpanda" | "lightpanda" = "lightpanda"
+        let via: "vpanda" | "lightpanda" | "vpanda-chromium" = "lightpanda"
         let vpandaError: string | undefined
         const helperPath = findVpandaHelper(options.vpandaHelperPath)
         if (helperPath) {
@@ -3453,6 +3452,32 @@ function buildTools(state: State) {
             ? { ok: true, value: (tr.value ?? {}) as { title?: string; url?: string; html?: string; text?: string } }
             : { ok: false, error: vpandaError ? `${vpandaError}; fallback CDP TS: ${tr.error}` : tr.error }
         }
+        if (!rendered.ok && helperPath) {
+          // Fallback terakhir: backend Chromium lewat helper yang sama
+          // (helper memang bisa memilih backend per launch; v-panda
+          // sendiri tidak berpindah otomatis). Hanya bila biner
+          // Chromium ditemukan — di medan mini tanpa Chromium langkah
+          // ini langsung terlewati dan hasil direct yang dipakai.
+          const chromiumPath = findBrowser(options.browserPath)
+          if (chromiumPath) {
+            const cv = await fetchViaVpanda({
+              url,
+              timeoutMs: fallbackTimeoutMs,
+              helperPath,
+              engineBinary: chromiumPath,
+              backend: "chromium",
+              signal: ctx?.signal,
+              expression: browserExpr,
+              waitForFunction: challengeClearedExpr,
+            })
+            if (cv.ok) {
+              rendered = cv
+              via = "vpanda-chromium"
+            } else {
+              rendered = { ok: false, error: `${rendered.error}; fallback Chromium via v-panda: ${cv.error}` }
+            }
+          }
+        }
         if (!rendered.ok) {
           const brErr = rendered.error
           return jsonResult({
@@ -3481,7 +3506,7 @@ function buildTools(state: State) {
           ok: !stillChallenged,
           status: stillChallenged ? r.status : 200,
           url: typeof val.url === "string" && val.url ? val.url : r.url,
-          content_type: via === "vpanda" ? "text/html; rendered by v-panda (Lightpanda)" : "text/html; rendered by Lightpanda",
+          content_type: via === "vpanda" ? "text/html; rendered by v-panda (Lightpanda)" : via === "vpanda-chromium" ? "text/html; rendered by v-panda (Chromium)" : "text/html; rendered by Lightpanda",
           headers: r.headers,
           text,
           truncated: fullText.length > maxBytes,

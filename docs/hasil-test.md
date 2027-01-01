@@ -1117,3 +1117,21 @@ lokal dengan tmux sungguhan.
   worktree bersih): stub snap `chromium` lokal keluar dengan
   pesan install, di luar cakupan diff ini. Suite penuh + slow
   adalah ranah CI.
+
+## v0.37.2 — webfetch: fallback Chromium via vpanda-helper sebagai langkah terakhir
+
+- Cabang challenge Cloudflare kini berurutan: vpanda-helper
+  backend lightpanda → CDP TS `runInLightpanda` → vpanda-helper
+  backend **chromium** (`via:"vpanda-chromium"`) — hanya bila
+  `findBrowser(options.browserPath)` menemukan biner Chromium;
+  tanpa biner (medan mini) langkah ini terlewati. Pemilihan
+  backend dilakukan helper per launch; v-panda sendiri tidak
+  berpindah otomatis, kebijakan urutan ini hidup di builder.
+- Test baru: unit propagasi `backend`/`binary` ke op launch
+  helper (cepat) dan slow end-to-end helper palsu (lightpanda
+  gagal di goto, chromium sukses; CDP TS diarahkan ke biner yang
+  tidak ada) membuktikan urutan fallback secara nyata lokal.
+- Suite cepat lokal: tests 117, suites 22, pass 116, fail 1
+  (duration_ms 27386.813688); typecheck bersih. Satu fail sama
+  seperti v0.37.1 (stub snap `chromium` lokal, pre-existing dan
+  terbukti di `a1652c4`). Suite slow kini 51 test, penuh via CI.
