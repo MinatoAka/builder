@@ -1135,3 +1135,23 @@ lokal dengan tmux sungguhan.
   (duration_ms 27386.813688); typecheck bersih. Satu fail sama
   seperti v0.37.1 (stub snap `chromium` lokal, pre-existing dan
   terbukti di `a1652c4`). Suite slow kini 51 test, penuh via CI.
+
+## v0.37.3 — webfetch: cap output juga berlaku pada replay cache 304
+
+- Bug ditemukan dari uji langsung ke blog aturdompet.my.id
+  (1 Jan 2027): panggilan kedua `format:"html", maxBytes:4096`
+  pada URL yang sama mengembalikan 71.559 char utuh dengan
+  `truncated:false` dan `cached:true` — replay 304 menyajikan
+  body yang disimpan di bawah cap panggilan sebelumnya yang
+  lebih besar, mengabaikan cap panggilan ini.
+- Fix di `optimizedFetch`: output akhir (semua jalur: fresh,
+  cache 304, html/markdown/text) dipotong ke `maxBytes`
+  panggilan ini dan `truncated` ditandai semestinya.
+- Test regresi slow: `/big` ber-etag — panggilan penuh lalu
+  panggilan cache dengan `maxBytes:1024` wajib `cached:true`,
+  `truncated:true`, teks ≤1024.
+- Verifikasi langsung sesudah fix pada blog yang sama:
+  panggilan kedua `cached:true, text_len=4096, truncated:true}.
+- Suite cepat lokal: tests 117, suites 22, pass 116, fail 1
+  (duration_ms 26855.948739); typecheck bersih. Satu fail sama
+  (stub snap `chromium` lokal, pre-existing).

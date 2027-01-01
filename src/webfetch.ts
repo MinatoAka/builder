@@ -479,13 +479,25 @@ export async function optimizedFetch(state: FetchState, opts: WebfetchOptions): 
           const v = resp.headers[k]
           if (typeof v === "string") outHeaders[k] = v
         }
+        // Cap output akhir ke maxBytes panggilan ini. Jalur cache 304
+        // me-replay body utuh yang disimpan di bawah cap panggilan
+        // sebelumnya yang lebih besar — tanpa ini maxBytes kecil
+        // pada panggilan cache diabaikan (bug teramati 1 Jan 2027
+        // pada aturdompet.my.id: maxBytes 4096 mengembalikan 71rb
+        // char utuh dengan truncated:false).
+        let outText = text
+        let outTruncated = resp.truncated
+        if (outText.length > maxBytes) {
+          outText = outText.slice(0, maxBytes)
+          outTruncated = true
+        }
         return {
           status: resp.status,
           url: url.href,
           headers: outHeaders,
           contentType,
-          text,
-          truncated: resp.truncated,
+          text: outText,
+          truncated: outTruncated,
           attempts,
           redirects,
           durationMs: Date.now() - startedAt,

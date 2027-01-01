@@ -1311,7 +1311,12 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
         return
       }
       if (url.pathname === "/big") {
-        res.writeHead(200, { "content-type": "text/plain" })
+        if (req.headers["if-none-match"] === '"big1"') {
+          res.writeHead(304, { etag: '"big1"' })
+          res.end()
+          return
+        }
+        res.writeHead(200, { "content-type": "text/plain", etag: '"big1"' })
         res.end("x".repeat(10000))
         return
       }
@@ -1383,6 +1388,15 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       assert.equal(etag2.parsed.ok, true, JSON.stringify(etag2.parsed))
       assert.equal(etag2.parsed.text, "isi etag")
       assert.equal(etag2.parsed.cached, true)
+
+      // Regresi: replay cache 304 wajib menghormati maxBytes panggilan
+      // ini yang lebih kecil dari body yang tersimpan (bug 1 Jan 2027).
+      const bigFull = await call("builder_webfetch", { url: `${base}/big` })
+      assert.equal(bigFull.parsed.text.length, 10000, JSON.stringify(bigFull.parsed).slice(0, 300))
+      const bigCachedSmall = await call("builder_webfetch", { url: `${base}/big`, maxBytes: 1024 })
+      assert.equal(bigCachedSmall.parsed.cached, true, JSON.stringify(bigCachedSmall.parsed).slice(0, 300))
+      assert.equal(bigCachedSmall.parsed.truncated, true)
+      assert.ok(bigCachedSmall.parsed.text.length <= 1024, `cached cap dilanggar: ${bigCachedSmall.parsed.text.length}`)
 
       const page = await call("builder_webfetch", { url: `${base}/page` })
       assert.equal(page.parsed.ok, true, JSON.stringify(page.parsed))
