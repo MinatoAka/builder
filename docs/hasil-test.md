@@ -1087,3 +1087,33 @@ Suite cepat: tests 112, suites 22, pass 112, fail 0 (duration_ms
 42641.611702 lokal); typecheck bersih. Suite slow (kini 50 test)
 penuh hanya via CI; dua tes mouse di atas dijalankan terarah
 lokal dengan tmux sungguhan.
+
+## v0.37.1 — webfetch: jalur challenge memakai vpanda-helper lebih dulu
+
+- Modul baru `src/vpanda.ts`: discovery `vpanda-helper` (opsi
+  `vpandaHelperPath` → env `BUILDER_VPANDA_HELPER` → PATH →
+  `~/.local/bin`) dan klien stdio JSON helper v-panda
+  (launch/new_page/goto/wait_for_function/evaluate_any/close,
+  timeout total ditegakkan sisi TS, helper selalu dimatikan
+  deterministik). Engine yang diteruskan adalah biner Lightpanda
+  hasil `findLightpanda` yang sama seperti jalur lama.
+- Cabang challenge Cloudflare `builder_webfetch`: bila helper
+  ditemukan, render lewat v-panda dulu (`via:"vpanda"`); gagal
+  atau absen jatuh ke CDP TS lama (`runInLightpanda`,
+  `via:"lightpanda"`) — fail-open, perilaku lama utuh bila helper
+  tidak ada. Error akhir memuat sebab kedua jalur bila keduanya
+  gagal.
+- Test baru (4, cepat): discovery tidak-throw, urutan protokol
+  penuh lewat helper palsu, error helper diteruskan sebagai
+  `ok:false`, helper menggantung dibunuh timeout total. Tes slow
+  challenge Cloudflare kini menerima `via` vpanda/lightpanda dan
+  terbukti terarah lokal lewat helper asli (log protokol:
+  launch backend lightpanda → goto → evaluate berisi konten
+  asli) dengan jalur CDP TS sengaja dimatikan.
+- Suite cepat lokal: tests 116, suites 22, pass 115, fail 1
+  (duration_ms 26636.771917); typecheck bersih. Satu fail adalah
+  `runtime end-to-end` audit web yang butuh Chromium asli —
+  direproduksi identik pada commit lama `a1652c4` (fixture sama,
+  worktree bersih): stub snap `chromium` lokal keluar dengan
+  pesan install, di luar cakupan diff ini. Suite penuh + slow
+  adalah ranah CI.

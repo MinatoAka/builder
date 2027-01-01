@@ -26,6 +26,7 @@ import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
 import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
 import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
+import { fetchViaVpanda, findVpandaHelper } from "../src/vpanda.ts"
 import { CdpClient } from "../src/cdp.ts"
 import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
@@ -750,6 +751,89 @@ describe("builder_screenshot", () => {
   test("findLightpanda mengembalikan string path atau undefined, tidak pernah throw", () => {
     const found = findLightpanda("/tidak/ada/lightpanda-builder-test")
     assert.ok(found === undefined || typeof found === "string")
+  })
+
+  function writeFakeVpandaHelper(mode: "ok" | "fail-goto" | "hang"): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpanda-fake-"))
+    const file = path.join(dir, "vpanda-helper")
+    const body = [
+      "#!" + process.execPath,
+      "let buf = '', pageUrl = '';",
+      "const mode = " + JSON.stringify(mode) + ";",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  buf += chunk;",
+      "  let i;",
+      "  while ((i = buf.indexOf('\\n')) >= 0) {",
+      "    const line = buf.slice(0, i); buf = buf.slice(i + 1);",
+      "    if (!line.trim()) continue;",
+      "    const req = JSON.parse(line);",
+      "    const send = (ok, result, error) => process.stdout.write(JSON.stringify({ id: req.id, ok, result, error }) + '\\n');",
+      "    if (mode === 'hang' && req.op === 'launch') continue;",
+      "    if (mode === 'fail-goto' && req.op === 'goto') { send(false, null, 'goto gagal contoh'); continue; }",
+      "    if (req.op === 'goto') pageUrl = req.url;",
+      "    if (req.op === 'launch') send(true, { backend: 'lightpanda' });",
+      "    else if (req.op === 'new_page') send(true, { page: 1 });",
+      "    else if (req.op === 'goto') send(true, { url: pageUrl });",
+      "    else if (req.op === 'evaluate_any') send(true, { title: 'Asli', url: pageUrl, html: '<html><body>Konten Asli</body></html>', text: 'Konten Asli' });",
+      "    else if (req.op === 'close') { send(true, null); process.exit(0); }",
+      "    else send(true, null);",
+      "  }",
+      "});",
+      "",
+    ].join("\n")
+    fs.writeFileSync(file, body)
+    fs.chmodSync(file, 0o755)
+    return file
+  }
+
+  test("findVpandaHelper mengembalikan string path atau undefined, tidak pernah throw", () => {
+    const found = findVpandaHelper("/tidak/ada/vpanda-helper-builder-test")
+    assert.ok(found === undefined || typeof found === "string")
+  })
+
+  test("fetchViaVpanda: urutan launch/new_page/goto/evaluate/close lewat helper palsu", async () => {
+    const helper = writeFakeVpandaHelper("ok")
+    const r = await fetchViaVpanda({
+      url: "https://contoh.test/halaman",
+      timeoutMs: 15000,
+      helperPath: helper,
+      expression: "({})",
+      waitForFunction: "true",
+    })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (r.ok) {
+      assert.equal(r.value.title, "Asli")
+      assert.equal(r.value.url, "https://contoh.test/halaman")
+      assert.match(r.value.text, /Konten Asli/)
+    }
+  })
+
+  test("fetchViaVpanda: error helper diteruskan sebagai ok:false, bukan throw", async () => {
+    const helper = writeFakeVpandaHelper("fail-goto")
+    const r = await fetchViaVpanda({
+      url: "https://contoh.test/halaman",
+      timeoutMs: 15000,
+      helperPath: helper,
+      expression: "({})",
+    })
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.match(r.error, /goto gagal contoh/)
+  })
+
+  test("fetchViaVpanda: helper menggantung dibunuh oleh timeout total", async () => {
+    const helper = writeFakeVpandaHelper("hang")
+    const t0 = Date.now()
+    const r = await fetchViaVpanda({
+      url: "https://contoh.test/halaman",
+      timeoutMs: 900,
+      helperPath: helper,
+      expression: "({})",
+    })
+    const elapsed = Date.now() - t0
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.match(r.error, /timeout/i)
+    assert.ok(elapsed < 8000, `elapsed=${elapsed}ms`)
   })
 
   test("argumen serve Lightpanda mengikat loopback di port yang diminta", () => {

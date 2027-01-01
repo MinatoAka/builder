@@ -1546,7 +1546,7 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       const { parsed } = await call("builder_webfetch", { url: `http://127.0.0.1:${port}/cfpage`, timeoutMs: 60000 })
       if (parsed.via === "direct" && /fallback browser gagal/.test(parsed.error ?? "")) return // tanpa lightpanda terinstall
       assert.equal(parsed.ok, true, JSON.stringify(parsed))
-      assert.equal(parsed.via, "lightpanda")
+      assert.match(String(parsed.via), /^(vpanda|lightpanda)$/, JSON.stringify(parsed))
       assert.match(parsed.text, /Konten Asli Lolos/)
     } finally {
       server.close()

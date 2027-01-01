@@ -34,6 +34,8 @@ import { cleanProject } from "./clean.ts"
 import { fetchWithTimeout } from "./http.ts"
 import { clampScreenshotSize, findExecutable, takeScreenshot } from "./screenshot.ts"
 import { runInBrowser, runInLightpanda } from "./cdp.ts"
+import { fetchViaVpanda, findVpandaHelper } from "./vpanda.ts"
+import { findLightpanda } from "./lightpanda.ts"
 import { createFetchState, htmlToMarkdown, optimizedFetch } from "./webfetch.ts"
 import { clampWsDurationMs, clampWsMaxFrames, probeWebSocket } from "./ws-probe.ts"
 import { listProjectFiles } from "./files.ts"
@@ -76,6 +78,8 @@ export interface BuilderOptions {
   browserPath?: string
   /** Path biner Lightpanda untuk fallback render builder_webfetch (default: env BUILDER_LIGHTPANDA → PATH → ~/.local/bin). */
   lightpandaPath?: string
+  /** Path vpanda-helper (V) untuk jalur render pertama builder_webfetch; bila ditemukan, challenge Cloudflare dirender lewat v-panda dulu, gagal/absen jatuh ke CDP TS lama (default: env BUILDER_VPANDA_HELPER → PATH → ~/.local/bin). */
+  vpandaHelperPath?: string
   screenshotWidth: number
   screenshotHeight: number
   screenshotTimeoutMs: number
@@ -195,6 +199,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Builde
     previewTimeoutMs: num(o.previewTimeoutMs, 15000),
     browserPath: typeof o.browserPath === "string" && o.browserPath.trim() ? o.browserPath.trim() : undefined,
     lightpandaPath: typeof o.lightpandaPath === "string" && o.lightpandaPath.trim() ? o.lightpandaPath.trim() : undefined,
+    vpandaHelperPath: typeof o.vpandaHelperPath === "string" && o.vpandaHelperPath.trim() ? o.vpandaHelperPath.trim() : undefined,
     screenshotWidth: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).width,
     screenshotHeight: clampScreenshotSize(num(o.screenshotWidth, 1280), num(o.screenshotHeight, 800)).height,
     screenshotTimeoutMs: num(o.screenshotTimeoutMs, 30000),
@@ -3385,11 +3390,15 @@ function buildTools(state: State) {
           message: "Selesaikan challenge di browser, lalu panggil ulang builder_webfetch untuk URL yang sama",
           resume: { tool: "builder_webfetch", url },
         }
-        // Satu-satunya mesin render jalur ini: Lightpanda via CDP
-        // (runInLightpanda). Chromium sudah dicabut dari webfetch
-        // (pemilik menghapus paketnya) — bila Lightpanda tidak
-        // terpasang/gagal, hasil direct apa adanya dikembalikan dengan
-        // error terstruktur, bukan diam-diam kosong.
+        // Mesin render jalur ini: v-panda-helper (bila ditemukan)
+        // lebih dulu — helper V resmi proyek v-panda yang sudah
+        // menangani CDP + fallback evaluate-first + backend
+        // Lightpanda/Chromium — lalu CDP TS lama (runInLightpanda)
+        // sebagai fallback fail-open. Chromium langsung sudah
+        // dicabut dari webfetch (pemilik menghapus paketnya);
+        // helper tetap default backend lightpanda. Bila keduanya
+        // gagal/absen, hasil direct dikembalikan dengan error
+        // terstruktur, bukan diam-diam kosong.
         const browserExpr = `(() => ({
           title: document.title || "",
           url: location.href,
@@ -3404,18 +3413,48 @@ function buildTools(state: State) {
           return document.readyState === "complete" && !isChallenged;
         })()`
         const fallbackTimeoutMs = Math.max(30000, clampInt(input?.timeoutMs, 30000, 1000, 120000) ?? 30000)
-        const br = await runInLightpanda({
-          url,
-          width: 1280,
-          height: 800,
-          timeoutMs: fallbackTimeoutMs,
-          browserPath: options.lightpandaPath,
-          signal: ctx?.signal,
-          expression: browserExpr,
-          waitForFunction: challengeClearedExpr,
-          waitForTimeoutMs: 15000,
-        })
-        if (!br.ok) {
+        type RenderOutcome =
+          | { ok: true; value: { title?: string; url?: string; html?: string; text?: string } }
+          | { ok: false; error: string }
+        let rendered: RenderOutcome | undefined
+        let via: "vpanda" | "lightpanda" = "lightpanda"
+        let vpandaError: string | undefined
+        const helperPath = findVpandaHelper(options.vpandaHelperPath)
+        if (helperPath) {
+          const hv = await fetchViaVpanda({
+            url,
+            timeoutMs: fallbackTimeoutMs,
+            helperPath,
+            engineBinary: findLightpanda(options.lightpandaPath),
+            signal: ctx?.signal,
+            expression: browserExpr,
+            waitForFunction: challengeClearedExpr,
+          })
+          if (hv.ok) {
+            rendered = hv
+            via = "vpanda"
+          } else {
+            vpandaError = hv.error
+          }
+        }
+        if (!rendered) {
+          const tr = await runInLightpanda({
+            url,
+            width: 1280,
+            height: 800,
+            timeoutMs: fallbackTimeoutMs,
+            browserPath: options.lightpandaPath,
+            signal: ctx?.signal,
+            expression: browserExpr,
+            waitForFunction: challengeClearedExpr,
+            waitForTimeoutMs: 15000,
+          })
+          rendered = tr.ok
+            ? { ok: true, value: (tr.value ?? {}) as { title?: string; url?: string; html?: string; text?: string } }
+            : { ok: false, error: vpandaError ? `${vpandaError}; fallback CDP TS: ${tr.error}` : tr.error }
+        }
+        if (!rendered.ok) {
+          const brErr = rendered.error
           return jsonResult({
             ok: false,
             status: r.status,
@@ -3429,11 +3468,11 @@ function buildTools(state: State) {
             duration_ms: r.durationMs,
             attempt_ms: r.attemptMs,
             via: "direct",
-            ...(/waitForFunction timeout/.test(br.error) ? { handoff: challengeHandoff } : {}),
-            error: `HTTP ${r.status} (fallback browser gagal: ${br.error})`,
+            ...(/waitForFunction timeout|timeout waiting for function/.test(brErr) ? { handoff: challengeHandoff } : {}),
+            error: `HTTP ${r.status} (fallback browser gagal: ${brErr})`,
           })
         }
-        const val = (br.value ?? {}) as { title?: string; url?: string; html?: string; text?: string }
+        const val = rendered.value
         const stillChallenged = /just a moment|checking your browser|cloudflare/i.test(val.title ?? "") || /challenges\.cloudflare\.com|cf-chl|enable javascript and cookies/i.test((val.text ?? "").slice(0, 2000))
         const maxBytes = clampInt(input?.maxBytes, 200000, 1024, 2000000) ?? 200000
         const fullText = formatRaw === "html" ? (val.html ?? "") : formatRaw === "text" ? (val.text ?? "") : htmlToMarkdown(val.html ?? val.text ?? "")
@@ -3442,7 +3481,7 @@ function buildTools(state: State) {
           ok: !stillChallenged,
           status: stillChallenged ? r.status : 200,
           url: typeof val.url === "string" && val.url ? val.url : r.url,
-          content_type: "text/html; rendered by Lightpanda",
+          content_type: via === "vpanda" ? "text/html; rendered by v-panda (Lightpanda)" : "text/html; rendered by Lightpanda",
           headers: r.headers,
           text,
           truncated: fullText.length > maxBytes,
@@ -3450,7 +3489,7 @@ function buildTools(state: State) {
           redirects: r.redirects,
           duration_ms: r.durationMs,
           attempt_ms: r.attemptMs,
-          via: "lightpanda",
+          via,
           ...(stillChallenged ? { handoff: challengeHandoff, error: "masih kena challenge Cloudflare setelah menunggu di browser" } : {}),
         })
       }
