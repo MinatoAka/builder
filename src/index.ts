@@ -2430,6 +2430,14 @@ function buildTools(state: State) {
       ]
       const slopGate = evaluateSlopGate(slopIssues, slopGateOpts)
       if (slopGate.triggered || slopGate.verdict === "passed_with_known_failures") failures++
+      // Matikan sesi secara terverifikasi sebelum hasil dibangun agar
+      // `stopped` melaporkan bukti, bukan asumsi dari finally
+      // best-effort yang hasilnya tidak pernah terbaca pemanggil.
+      let stopped = false
+      if (!keep) {
+        const stopRes = parseRes(await tuiCapture({ session, stop: true }, ctx))
+        stopped = stopRes?.stopped === true
+      }
       return jsonResult({
         ok: failures === 0,
         state_line: failures === 0 ? "● pass — audit bersih, tanpa kegagalan" : `△ issues — ${failures} kegagalan (lihat audit/slop di hasil ini)`,
@@ -2439,6 +2447,7 @@ function buildTools(state: State) {
         candidates: det.candidates,
         session: keep ? session : undefined,
         session_kept: keep,
+        stopped,
         cols: curCols,
         rows: curRows,
         ...(outputMode === "lines" ? { lines: audit.lines } : { screen: stripAnsi(ansi).slice(0, 2000) }),
@@ -4903,6 +4912,10 @@ export default Plugin.define({
             preset_source: { type: "string" },
             command: { type: "array", items: { type: "string" } },
             session: { type: "string" },
+            session_kept: { type: "boolean" },
+            stopped: { type: "boolean" },
+            steps: { type: "array", items: { type: "object", additionalProperties: true } },
+            lines: { type: "number" },
             screen: { type: "string" },
             audit: { type: "object", additionalProperties: true },
             screenshot: { type: "string" },

@@ -1240,3 +1240,23 @@ lokal dengan tmux sungguhan.
 - Suite cepat lokal: tests 125, suites 22, pass 125, fail 0
   (duration_ms 124265.36964); typecheck bersih. Suite slow
   penuh hanya via CI.
+
+## v0.39.1 — studio melaporkan `stopped` terverifikasi
+
+- Catatan dari sesi persisten: hasil `builder_tui_studio` tidak
+  membawa field `stopped` sama sekali — sesi sebenarnya
+  dimatikan di `finally` best-effort yang hasilnya tidak
+  terbaca pemanggil, sehingga stop sesi persisten tampak
+  seperti `stopped:false`.
+- Studio kini mematikan sesi (bila tidak `keepSession`)
+  *sebelum* hasil dibangun dan melaporkan `stopped` dari bukti
+  kill terverifikasi capture (`stopped:true` dari
+  `builder_tui_capture` stop), bukan asumsi. Dengan
+  `keepSession:true`, `stopped:false` dan `session` tetap
+  dikembalikan untuk pengendalian lanjutan.
+- Test baru (1, cepat): keepSession memberi `stopped:false`
+  lalu `builder_tui_keys` stop memberi `stopped:true`;
+  asersi multi-capture diperluas memeriksa `stopped:true`
+  pada run default.
+- Suite cepat lokal: tests 126, suites 22, pass 126, fail 0
+  (duration_ms 115577.291049); typecheck bersih.

@@ -621,6 +621,26 @@ describe("plugin wiring + builder_write_file", () => {
     assert.ok(out.steps.every((s: any) => !("screen" in s)))
     assert.equal(out.cols, 40)
     assert.equal(out.rows, 10)
+    assert.equal(out.stopped, true, "studio default harus melaporkan stop terverifikasi")
+    assert.equal(out.session_kept, false)
+  })
+
+  test("tui_studio keepSession: stopped:false dan sesi bisa dihentikan pemanggil", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { res } = await call("builder_tui_studio", {
+      command: ["sleep", "30"],
+      cols: 40,
+      rows: 10,
+      waitMs: 2000,
+      screenshot: false,
+      keepSession: true,
+    })
+    assert.equal(res.output.session_kept, true, JSON.stringify(res.output))
+    assert.equal(res.output.stopped, false, JSON.stringify(res.output))
+    const session = String(res.output.session ?? "")
+    assert.ok(session)
+    const { res: stoppedRes } = await call("builder_tui_keys", { session, keys: ["a"], waitMs: 1200, stop: true })
+    assert.equal(stoppedRes.output.stopped, true, JSON.stringify(stoppedRes.output))
   })
 
   test("tui_studio: steps bersama keys top-level ditolak sebelum sesi dibuat", async () => {

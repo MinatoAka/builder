@@ -518,7 +518,7 @@ Input:
 | `knownSlopFailures` | array<string> |  | Accepted known slop issue keys 'type\|file' treated as baseline debt (never reported clean) |
 | `acceptKnownSlop` | boolean |  | Proceed despite baseline-only slop findings; verdict passed_with_known_failures and ok stays false (default false) |
 
-Output (properti teratas): `ok`, `lang`, `preset_source`, `command`, `session`, `screen`, `audit`, `screenshot`, `matrix`, `error`
+Output (properti teratas): `ok`, `lang`, `preset_source`, `command`, `session`, `session_kept`, `stopped`, `steps`, `lines`, `screen`, `audit`, `screenshot`, `matrix`, `error`
 
 ## `builder_bench`
 
