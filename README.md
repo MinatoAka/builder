@@ -117,7 +117,7 @@ builder/
 │   ├── ws-probe.ts            Probe WebSocket bounded: satu koneksi, satu pesan awal, tanpa reconnect
 │   ├── tui.ts                 Sesi tmux TUI: capture berwarna/keys/audit ANSI/render HTML/gradasi+snippet Go
 │   └── viteconfig.ts          Urutan file config Vite
-├── test/builder.test.ts       127 test cepat + builder-slow.test.ts 52 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 179: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback-vpanda/cdp-lightpanda + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
+├── test/builder.test.ts       128 test cepat + builder-slow.test.ts 52 test (tmux/Go/bench sungguhan, hanya CI/BUILDER_TEST_SLOW=1); total 180: pure logic + wiring + hook auto-hide + preview/build/audit asli + TUI tmux/ANSI/render/gradient/sandbox/waitFor/mouse/screenshot/tema/bench+sweep/matrix/worktree/webfetch+cf-fallback-vpanda/cdp-lightpanda + ekstraksi konten utama + listing git-aware + filter pola/tipe + bench_cmd/outlier + audit_slop/anggaran piksel + test_cmd terstruktur + audit web runtime CDP + audit deps yarn/bun + ws_probe lokal + tui_studio + agents_scaffold)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

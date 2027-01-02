@@ -231,6 +231,18 @@ class VpandaSession {
     if (typeof launchRec.protocol === "number" && launchRec.protocol !== 1) {
       throw new Error(`vpanda-helper protocol tidak didukung: got ${launchRec.protocol}, expected 1`)
     }
+    // v-panda ≥0.9.1 melaporkan backend TER-RESOLVE. Untuk request
+    // eksplisit nilainya harus sama dengan yang diminta — mismatch
+    // berarti fidelity yang diharapkan pemanggil tidak terpenuhi
+    // (mis. diminta chromium ternyata lightpanda), jadi gagal jelas.
+    if (typeof launchRec.backend === "string" && launchRec.backend !== "") {
+      if (launchRec.backend !== "lightpanda" && launchRec.backend !== "chromium") {
+        throw new Error(`vpanda-helper melaporkan backend tidak dikenal: ${launchRec.backend}`)
+      }
+      if (backend !== "auto" && launchRec.backend !== backend) {
+        throw new Error(`vpanda-helper mismatch backend: diminta ${backend}, ter-resolve ${launchRec.backend}`)
+      }
+    }
     const pageRec = asRecord(await this.request({ op: "new_page" }))
     const page = typeof pageRec.page === "number" ? pageRec.page : 0
     if (!page) throw new Error("vpanda-helper tidak mengembalikan id page dari new_page")

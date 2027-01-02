@@ -1279,3 +1279,24 @@ lokal dengan tmux sungguhan.
   slow challenge Cloudflare dan screenshot langsung lulus.
 - Suite cepat lokal: tests 127, suites 22, pass 127, fail 0
   (duration_ms 81005.441479); typecheck bersih.
+
+## v0.39.3 — selaras v-panda 0.9.1: validasi backend ter-resolve helper
+
+- v-panda 0.9.1 memperbaiki laporan backend launch helper:
+  kini melaporkan backend ter-resolve (`h.browser.backend`),
+  bukan echo request — kasus `auto` yang jatuh ke Chromium
+  sebelumnya dilaporkan sebagai `lightpanda`.
+- `launchPage` builder kini memvalidasi backend ter-resolve
+  itu di semua jalur v-panda (webfetch + semua studio
+  screenshot lewat `takeScreenshot`): nilai asing ditolak, dan
+  untuk request eksplisit mismatch (mis. diminta chromium
+  ter-resolve lightpanda) gagal dengan error jelas alih-alih
+  diam-diam memakai fidelity yang salah.
+- Test baru (1, cepat): helper yang berbohong soal backend
+  (lightpanda diminta, chromium dilaporkan) ditolak.
+- Binary helper terpasang diperbarui ke build v0.9.1 dari
+  source lokal (detached); terverifikasi langsung: launch
+  `backend:"auto"` di lingkungan tanpa Lightpanda (+ Chromium
+  via env) membalas `{"backend":"chromium","protocol":1}`.
+- Suite cepat lokal: tests 128, suites 22, pass 128, fail 0
+  (duration_ms 71290.532785); typecheck bersih.

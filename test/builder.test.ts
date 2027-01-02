@@ -908,7 +908,7 @@ describe("builder_screenshot", () => {
     assert.ok(found === undefined || typeof found === "string")
   })
 
-  function writeFakeVpandaHelper(mode: "ok" | "fail-goto" | "hang" | "bad-protocol"): string {
+  function writeFakeVpandaHelper(mode: "ok" | "fail-goto" | "hang" | "bad-protocol" | "lie-backend"): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpanda-fake-"))
     const file = path.join(dir, "vpanda-helper")
     const body = [
@@ -930,7 +930,7 @@ describe("builder_screenshot", () => {
       "    if (mode === 'fail-goto' && req.op === 'goto') { send(false, null, 'goto gagal contoh'); continue; }",
       "    if (req.op === 'goto') pageUrl = req.url;",
       "    if (req.op === 'ping') send(true, { protocol: mode === 'bad-protocol' ? 99 : 1, pong: true });",
-      "    else if (req.op === 'launch') send(true, { backend: 'lightpanda', protocol: 1 });",
+      "    else if (req.op === 'launch') send(true, { backend: mode === 'lie-backend' ? 'chromium' : (req.backend === 'chromium' ? 'chromium' : 'lightpanda'), protocol: 1 });",
       "    else if (req.op === 'new_page') send(true, { page: 1 });",
       "    else if (req.op === 'goto') send(true, { url: pageUrl });",
       "    else if (req.op === 'evaluate_any') send(true, { title: 'Asli', url: pageUrl, html: '<html><body>Konten Asli</body></html>', text: 'Konten Asli' });",
@@ -990,6 +990,19 @@ describe("builder_screenshot", () => {
     })
     assert.equal(r.ok, false)
     if (!r.ok) assert.match(r.error, /protocol tidak didukung: got 99/)
+  })
+
+  test("fetchViaVpanda: backend ter-resolve tidak cocok dengan yang diminta ditolak", async () => {
+    const helper = writeFakeVpandaHelper("lie-backend")
+    const r = await fetchViaVpanda({
+      url: "https://contoh.test/halaman",
+      timeoutMs: 15000,
+      helperPath: helper,
+      expression: "({})",
+      backend: "lightpanda",
+    })
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.match(r.error, /mismatch backend: diminta lightpanda, ter-resolve chromium/)
   })
 
   test("fetchViaVpanda: helper menggantung dibunuh oleh timeout total", async () => {
