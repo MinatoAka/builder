@@ -1031,6 +1031,31 @@ function buildTools(state: State) {
   const truncateScreen = (screen: string): { screen: string; truncated: boolean } =>
     screen.length > 20000 ? { screen: `${screen.slice(0, 20000)}\n…[potongan layar terpotong]`, truncated: true } : { screen, truncated: false }
 
+  // Mode output layar untuk capture/keys/studio:
+  // - full (default, perilaku lama): screen polos (+screen_ansi bila color)
+  // - plain: screen polos saja, tanpa screen_ansi walau color:true
+  // - lines: tanpa field screen sama sekali, hanya hitungan baris
+  //   (jalan hemat konteks untuk loop capture berulang; audit dan
+  //   screenshot internal tetap memakai layar penuh).
+  type ScreenOutputMode = "full" | "plain" | "lines"
+  const screenOutputMode = (v: unknown): ScreenOutputMode => (v === "plain" || v === "lines" ? v : "full")
+  const shapeScreen = (
+    finalScreen: string,
+    color: boolean,
+    mode: ScreenOutputMode,
+  ): { lines: number; screen?: string; screen_ansi?: string; truncated?: boolean } => {
+    const plain = stripAnsi(finalScreen)
+    const lines = plain.split("\n").length
+    if (mode === "lines") return { lines }
+    const out = truncateScreen(plain)
+    return {
+      lines,
+      screen: out.screen,
+      ...(out.truncated ? { truncated: true } : {}),
+      ...(color && mode === "full" ? { screen_ansi: finalScreen.slice(0, 40000) } : {}),
+    }
+  }
+
   // --- Sandbox sesi TUI -------------------------------------------------------
   // Sesi sandbox berjalan di direktori temporer berisi salinan file
   // pilihan (default config.json + manifest JS bila ada), supaya
@@ -1433,6 +1458,7 @@ function buildTools(state: State) {
       if (cap.ok) finalScreen = cap.screen
     }
     const screen = color ? stripAnsi(finalScreen) : finalScreen
+    const shaped = shapeScreen(finalScreen, color, screenOutputMode(input?.output))
     let stopped = false
     let sandboxChanged: string[] | undefined
     if (input?.stop === true) {
@@ -1445,7 +1471,6 @@ function buildTools(state: State) {
     // mati menyesatkan panggilan keys berikutnya (temuan sesi v-tui).
     const sessionAlive = stopped ? false : await hasTuiSession(session, root)
     if (!stopped && !sessionAlive) discardTuiSession(session)
-    const out = truncateScreen(screen)
     return jsonResult({
       ok: true,
       session,
@@ -1454,13 +1479,13 @@ function buildTools(state: State) {
       state_line: tuiStateLine({ ok: true, stopped: stopped || !sessionAlive, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
       cols: dims.cols,
       rows: dims.rows,
-      lines: screen.split("\n").length,
-      screen: out.screen,
-      ...(color ? { screen_ansi: finalScreen.slice(0, 40000) } : {}),
+      lines: shaped.lines,
+      ...(shaped.screen !== undefined ? { screen: shaped.screen } : {}),
+      ...(shaped.screen_ansi !== undefined ? { screen_ansi: shaped.screen_ansi } : {}),
       ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
       ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
       ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
-      ...(out.truncated ? { truncated: true } : {}),
+      ...(shaped.truncated ? { truncated: true } : {}),
     })
   }
 
@@ -1476,6 +1501,11 @@ function buildTools(state: State) {
     // Repeat dipecah menjadi event ketukan terpisah (sendTuiKeys).
     type KeySeqItem = { kind: "key"; key: string; delay: number } | { kind: "paste"; text: string }
     const seqItems: KeySeqItem[] = []
+    // keyDelayMs: jeda default antar-event untuk panggilan ini
+    // (mengalahkan 100ms bawaan; intervalMs per item objek tetap
+    // menang untuk item itu). Mencegah rangkaian key cepat
+    // ter-coalesce oleh aplikasi pembaca lambat.
+    const defaultKeyDelay = clampInt(input?.keyDelayMs, TUI_KEY_DEFAULT_DELAY_MS, 0, 2000) ?? TUI_KEY_DEFAULT_DELAY_MS
     const rawKeys: unknown[] = Array.isArray(input?.keys) ? input.keys : []
     if (rawKeys.length > 50) {
       return jsonResult({ ok: false, session, screen: "", error: "keys maks. 50 item" })
@@ -1483,7 +1513,7 @@ function buildTools(state: State) {
     for (const item of rawKeys) {
       if (typeof item === "string") {
         if (!item || item.length > 100) continue
-        seqItems.push({ kind: "key", key: item, delay: TUI_KEY_DEFAULT_DELAY_MS })
+        seqItems.push({ kind: "key", key: item, delay: defaultKeyDelay })
       } else if (item && typeof item === "object") {
         const o = item as Record<string, unknown>
         const repeat = clampInt(o.repeat, 1, 1, 100) ?? 1
@@ -1493,7 +1523,7 @@ function buildTools(state: State) {
         }
         const k = typeof o.key === "string" ? o.key : ""
         if (!k || k.length > 100) continue
-        const interval = clampInt(o.intervalMs, TUI_KEY_DEFAULT_DELAY_MS, 0, 2000) ?? TUI_KEY_DEFAULT_DELAY_MS
+        const interval = clampInt(o.intervalMs, defaultKeyDelay, 0, 2000) ?? defaultKeyDelay
         for (let i = 0; i < repeat; i++) {
           seqItems.push({ kind: "key", key: k, delay: interval })
         }
@@ -1547,6 +1577,10 @@ function buildTools(state: State) {
     }
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
     const waitMs = clampInt(input?.waitMs, 800, 0, 60000) ?? 800
+    // Settle eksplisit sesudah semua event terkirim, sebelum polling
+    // stabilitas dimulai — mencegah capture pertama balapan dengan
+    // redraw aplikasi (diagnosis palsu "palette belum berubah").
+    const waitAfterKeysMs = clampInt(input?.waitAfterKeysMs, 0, 0, 10000) ?? 0
     const pollOpts = {
       pollMs: clampInt(input?.pollMs, 200, 10, 2000),
       adaptive: input?.adaptive === true,
@@ -1587,7 +1621,7 @@ function buildTools(state: State) {
         break
       }
       if (i < seqItems.length - 1) {
-        const d = item.kind === "paste" ? TUI_KEY_DEFAULT_DELAY_MS : item.delay
+        const d = item.kind === "paste" ? defaultKeyDelay : item.delay
         if (d > 0) await new Promise((r) => setTimeout(r, Math.min(2000, d)))
       }
     }
@@ -1607,12 +1641,16 @@ function buildTools(state: State) {
       discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim event mouse ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)" })
     }
+    if (waitAfterKeysMs > 0 && (seqItems.length || mouseEvent || input?.resize !== undefined)) {
+      await new Promise((r) => setTimeout(r, waitAfterKeysMs))
+    }
     const waited = await waitForScreen(session, root, waitMs, ctx?.signal, before.screen, color, waitFor, pollOpts)
     if (waited.error) {
       discardTuiSession(session)
       return jsonResult({ ok: false, session, screen: "", error: waited.error })
     }
     const screen = color ? stripAnsi(waited.screen) : waited.screen
+    const shaped = shapeScreen(waited.screen, color, screenOutputMode(input?.output))
     const dims = state.tuiSessions.get(session) ?? { cols: 80, rows: 24 }
     let stopped = false
     let sandboxChanged: string[] | undefined
@@ -1620,7 +1658,6 @@ function buildTools(state: State) {
       sandboxChanged = await finishTuiSession(session)
       stopped = true
     }
-    const out = truncateScreen(screen)
     return jsonResult({
       ok: true,
       session,
@@ -1628,14 +1665,14 @@ function buildTools(state: State) {
       state_line: tuiStateLine({ ok: true, stopped, waitForGiven: waitFor !== undefined, conditionMet: waited.conditionMet, screen }),
       cols: dims.cols,
       rows: dims.rows,
-      lines: screen.split("\n").length,
-      screen: out.screen,
-      ...(color ? { screen_ansi: waited.screen.slice(0, 40000) } : {}),
+      lines: shaped.lines,
+      ...(shaped.screen !== undefined ? { screen: shaped.screen } : {}),
+      ...(shaped.screen_ansi !== undefined ? { screen_ansi: shaped.screen_ansi } : {}),
       ...(waitFor !== undefined ? { condition_met: waited.conditionMet ?? false } : {}),
       ...(sandboxMeta ? { sandbox_dir: sandboxMeta.dir } : {}),
       ...(mouseEvent ? { mouse: mouseEvent } : {}),
       ...(sandboxChanged ? { sandbox_changed_files: sandboxChanged } : {}),
-      ...(out.truncated ? { truncated: true } : {}),
+      ...(shaped.truncated ? { truncated: true } : {}),
     })
   }
 
@@ -2209,6 +2246,24 @@ function buildTools(state: State) {
     const waitMs = clampInt(input?.waitMs, 10000, 100, 30000) ?? 10000
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
     const slopGateOpts = parseSlopGateOpts(input)
+    const outputMode = screenOutputMode(input?.output)
+    const hasSteps = input?.steps !== undefined
+    let steps: Array<Record<string, unknown>> = []
+    if (hasSteps) {
+      const rawSteps: unknown = input.steps
+      if (
+        !Array.isArray(rawSteps) ||
+        rawSteps.length < 1 ||
+        rawSteps.length > 20 ||
+        rawSteps.some((s) => !s || typeof s !== "object" || Array.isArray(s))
+      ) {
+        return jsonResult({ ok: false, error: "steps harus array 1-20 objek langkah {label?, keys?, mouse?, resize?, waitFor?, waitMs?, screenshot?}" })
+      }
+      if (input?.keys !== undefined || input?.mouse !== undefined) {
+        return jsonResult({ ok: false, error: "steps dan keys/mouse top-level tidak boleh bersamaan — pilih satu jalur (steps untuk sesi persisten multi-capture)" })
+      }
+      steps = rawSteps as Array<Record<string, unknown>>
+    }
 
     const started = parseRes(
       await tuiCapture({ command, cols, rows, waitMs, waitFor, color: true, env: input?.env, pollMs: 50, adaptive: true, maxPollMs: 1000 }, ctx),
@@ -2225,12 +2280,97 @@ function buildTools(state: State) {
     }
     const session = String(started.session ?? "")
     let ansi = String(started.screen_ansi ?? started.screen ?? "")
+    let curCols = cols
+    let curRows = rows
     let failures = 0
     let keysError: string | undefined
+    let stepResults: Array<Record<string, unknown>> | undefined
     try {
-      if (input?.keys !== undefined || input?.mouse !== undefined) {
+      if (hasSteps) {
+        // Sesi persisten multi-capture: tiap langkah dijalankan pada
+        // proses yang sama (capture → events/resize → tunggu →
+        // capture), jadi transisi A→B→A dan on_resize bisa diverifikasi
+        // dalam satu run. Berhenti pada langkah gagal pertama.
+        stepResults = []
+        for (let i = 0; i < steps.length; i++) {
+          const step = steps[i]
+          const labelRaw = typeof step.label === "string" ? step.label.trim().slice(0, 80) : ""
+          const label = labelRaw || undefined
+          const stepWaitMs = clampInt(step.waitMs, waitMs, 100, 30000) ?? waitMs
+          const stepRes = parseRes(
+            await tuiKeys(
+              {
+                session,
+                keys: step.keys,
+                mouse: step.mouse,
+                resize: step.resize,
+                waitFor: typeof step.waitFor === "string" && step.waitFor.length > 0 ? step.waitFor : undefined,
+                waitMs: stepWaitMs,
+                color: true,
+                keyDelayMs: input?.keyDelayMs,
+                waitAfterKeysMs: input?.waitAfterKeysMs,
+                pollMs: 50,
+                adaptive: true,
+                maxPollMs: 1000,
+              },
+              ctx,
+            ),
+          )
+          if (!stepRes?.ok) {
+            failures++
+            keysError = String(stepRes?.error ?? "langkah gagal")
+            stepResults.push({ index: i, ...(label ? { label } : {}), ok: false, error: keysError })
+            break
+          }
+          ansi = String(stepRes.screen_ansi ?? stepRes.screen ?? ansi)
+          if (typeof stepRes.cols === "number") curCols = stepRes.cols
+          if (typeof stepRes.rows === "number") curRows = stepRes.rows
+          const stepOut: Record<string, unknown> = {
+            index: i,
+            ...(label ? { label } : {}),
+            ok: true,
+            cols: curCols,
+            rows: curRows,
+            ...(stepRes.condition_met !== undefined ? { condition_met: stepRes.condition_met } : {}),
+          }
+          if (outputMode === "lines") {
+            stepOut.lines = stripAnsi(ansi).split("\n").length
+          } else {
+            stepOut.screen = stripAnsi(ansi).slice(0, 2000)
+          }
+          if (step.screenshot === true) {
+            const plainStep = stripAnsi(ansi)
+            const colsDetectedStep = Math.max(1, ...plainStep.split("\n").map((l) => displayWidth(l)))
+            const shotAbsStep = path.join(os.tmpdir(), `builder-tui-studio-step-${crypto.randomBytes(4).toString("hex")}.png`)
+            const shotStep = await screenshotScreenText(ansi, shotAbsStep, {
+              width: Math.min(2400, colsDetectedStep * 9 + 48),
+              height: Math.min(2000, plainStep.split("\n").length * 21 + 48),
+              title: `TUI Studio step ${i} ${label ?? ""} ${curCols}x${curRows}`.trim(),
+              signal: ctx?.signal,
+            })
+            if (shotStep.ok) stepOut.screenshot = shotAbsStep
+            else stepOut.screenshot_error = shotStep.error ?? "screenshot langkah gagal"
+          }
+          stepResults.push(stepOut)
+        }
+      } else if (input?.keys !== undefined || input?.mouse !== undefined) {
         const keysParsed = parseRes(
-          await tuiKeys({ session, keys: input.keys, mouse: input.mouse, waitFor, waitMs: input?.waitMs, color: true, pollMs: 50, adaptive: true, maxPollMs: 1000 }, ctx),
+          await tuiKeys(
+            {
+              session,
+              keys: input.keys,
+              mouse: input.mouse,
+              waitFor,
+              waitMs: input?.waitMs,
+              color: true,
+              keyDelayMs: input?.keyDelayMs,
+              waitAfterKeysMs: input?.waitAfterKeysMs,
+              pollMs: 50,
+              adaptive: true,
+              maxPollMs: 1000,
+            },
+            ctx,
+          ),
         )
         if (!keysParsed?.ok) {
           keysError = String(keysParsed?.error ?? "keys/mouse gagal")
@@ -2239,7 +2379,7 @@ function buildTools(state: State) {
           ansi = String(keysParsed.screen_ansi ?? keysParsed.screen ?? ansi)
         }
       }
-      const audit = auditTuiText(ansi, cols)
+      const audit = auditTuiText(ansi, curCols)
       if (audit.issues.some((i) => i.severity === "high")) failures++
 
       let screenshot: string | undefined
@@ -2251,7 +2391,7 @@ function buildTools(state: State) {
         const shot = await screenshotScreenText(ansi, shotAbs, {
           width: Math.min(2400, colsDetected * 9 + 48),
           height: Math.min(2000, plain.split("\n").length * 21 + 48),
-          title: `TUI Studio ${lang} ${cols}x${rows}`,
+          title: `TUI Studio ${lang} ${curCols}x${curRows}`,
           signal: ctx?.signal,
         })
         if (shot.ok) screenshot = shotAbs
@@ -2299,8 +2439,11 @@ function buildTools(state: State) {
         candidates: det.candidates,
         session: keep ? session : undefined,
         session_kept: keep,
-        screen: stripAnsi(ansi).slice(0, 2000),
-        audit: { issues: audit.issues.slice(0, 20), total_issues: audit.issues.length, lines: audit.lines, cols, colors: audit.colors },
+        cols: curCols,
+        rows: curRows,
+        ...(outputMode === "lines" ? { lines: audit.lines } : { screen: stripAnsi(ansi).slice(0, 2000) }),
+        ...(stepResults ? { steps: stepResults } : {}),
+        audit: { issues: audit.issues.slice(0, 20), total_issues: audit.issues.length, lines: audit.lines, cols: curCols, colors: audit.colors },
         ...(keysError ? { keys_error: keysError } : {}),
         ...(screenshot ? { screenshot } : {}),
         ...(screenshotError ? { screenshot_error: screenshotError } : {}),
@@ -4339,6 +4482,7 @@ export default Plugin.define({
             waitFor: { type: "string", description: "Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false" },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
+            output: { type: "string", enum: ["full", "plain", "lines"], description: "Screen shaping: full (default; screen + screen_ansi when color), plain (plain screen only, no ANSI), lines (no screen field, line count only — context-lean capture loops)" },
             scrollbackLines: { type: "integer", minimum: 0, maximum: 10000, description: "Also capture this many history lines above the visible pane on the final capture (default 0 = visible pane only; polling/waitFor stays on the visible pane)" },
             env: { type: "object", additionalProperties: { type: "string" }, description: "Extra environment variables for the pane process, e.g. {\"TERM\":\"xterm-256color\",\"NO_COLOR\":\"1\"} to force color-profile fallbacks deterministically" },
             sandbox: { type: "boolean", description: "Run in a temp-dir sandbox with copied config files so the app cannot modify real project files (uses latest dist binary, or builds once into the sandbox for Go projects)" },
@@ -4427,6 +4571,9 @@ export default Plugin.define({
             maxPollMs: { type: "integer", minimum: 50, maximum: 5000 },
             stop: { type: "boolean", description: "Kill the session after capturing (sandbox diff reported and temp dir removed)" },
             color: { type: "boolean", description: "Also return screen_ansi with ANSI color/style sequences (screen stays plain text)" },
+            keyDelayMs: { type: "integer", minimum: 0, maximum: 2000, description: "Default inter-key gap for this call in ms (default 100; per-item intervalMs still wins). Raise to 300-500 for apps that coalesce fast key sequences into one event" },
+            waitAfterKeysMs: { type: "integer", minimum: 0, maximum: 10000, description: "Explicit settle sleep after all events are sent, before screen polling starts (default 0). Avoids capturing a mid-redraw frame" },
+            output: { type: "string", enum: ["full", "plain", "lines"], description: "Screen shaping: full (default), plain (no screen_ansi), lines (no screen field, line count only)" },
           },
           required: ["session"],
           additionalProperties: false,
@@ -4701,7 +4848,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_studio",
         description:
-          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node/v). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.",
+          "TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node/v). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, runs persistent multi-capture steps (capture→events/resize→wait→capture in one session), screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.",
         input: {
           type: "object",
           properties: {
@@ -4714,6 +4861,26 @@ export default Plugin.define({
             waitFor: { type: "string", description: "Wait until screen text matches this pattern/substring" },
             keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] }, description: "Optional key/mouse steps forwarded to builder_tui_keys (strings like \"Down\", {key, repeat, intervalMs} objects, {paste} bracketed paste; mouse supports drag with from_x/from_y)" },
             mouse: { type: "object", additionalProperties: true },
+            steps: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  label: { type: "string" },
+                  keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] } },
+                  mouse: { type: "object", additionalProperties: true },
+                  resize: { type: "object", properties: { cols: { type: "integer", minimum: 20, maximum: 500 }, rows: { type: "integer", minimum: 10, maximum: 300 } }, additionalProperties: false },
+                  waitFor: { type: "string" },
+                  waitMs: { type: "integer", minimum: 100, maximum: 30000 },
+                  screenshot: { type: "boolean", description: "Capture a PNG screenshot after this step (default false)" },
+                },
+                additionalProperties: false,
+              },
+              description: "Persistent multi-capture steps in ONE session: capture → step events/resize → wait → capture again (1-20 steps). Mutually exclusive with top-level keys/mouse; matrix still uses top-level keys/mouse per fresh session",
+            },
+            keyDelayMs: { type: "integer", minimum: 0, maximum: 2000, description: "Default inter-key gap forwarded to key steps (default 100)" },
+            waitAfterKeysMs: { type: "integer", minimum: 0, maximum: 10000, description: "Settle sleep after key/mouse steps before capture polling (default 0)" },
+            output: { type: "string", enum: ["full", "plain", "lines"], description: "Screen shaping for the report and step screens: full (default), plain, lines (no screen fields, counts only)" },
             env: { type: "object", additionalProperties: true },
             screenshot: { type: "boolean", description: "Capture a PNG screenshot of the screen (default true)" },
             matrix: { type: "boolean", description: "Also run the size/theme matrix (default: only when sizes/themes given)" },

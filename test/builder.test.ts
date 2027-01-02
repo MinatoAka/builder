@@ -597,6 +597,58 @@ describe("plugin wiring + builder_write_file", () => {
     assert.equal(typeof res.output.ok, "boolean")
   })
 
+  test("tui_studio steps: multi-capture satu sesi + resize tengah jalan, output lines tanpa screen", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { res } = await call("builder_tui_studio", {
+      command: ["sleep", "30"],
+      cols: 40,
+      rows: 10,
+      waitMs: 2000,
+      screenshot: false,
+      output: "lines",
+      steps: [
+        { label: "kecil", resize: { cols: 30, rows: 12 } },
+        { label: "kembali", resize: { cols: 40, rows: 10 }, keys: ["a"] },
+      ],
+    })
+    const out = res.output
+    assert.ok(Array.isArray(out.steps), JSON.stringify(out).slice(0, 500))
+    assert.equal(out.steps.length, 2)
+    assert.deepEqual(out.steps.map((s: any) => s.label), ["kecil", "kembali"])
+    assert.deepEqual(out.steps.map((s: any) => [s.cols, s.rows]), [[30, 12], [40, 10]])
+    assert.ok(out.steps.every((s: any) => s.ok === true), JSON.stringify(out.steps))
+    assert.ok(!("screen" in out), "output lines tidak boleh membawa field screen")
+    assert.ok(out.steps.every((s: any) => !("screen" in s)))
+    assert.equal(out.cols, 40)
+    assert.equal(out.rows, 10)
+  })
+
+  test("tui_studio: steps bersama keys top-level ditolak sebelum sesi dibuat", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { res } = await call("builder_tui_studio", { command: ["sleep", "1"], steps: [{}], keys: ["a"] })
+    assert.equal(res.output.ok, false)
+    assert.match(String(res.output.error ?? ""), /steps dan keys/)
+  })
+
+  test("tui_keys: keyDelayMs/waitAfterKeysMs diterima, output lines tanpa screen", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const { res: capRes } = await call("builder_tui_capture", { command: ["sleep", "30"], cols: 40, rows: 10, waitMs: 2000 })
+    const session = String(capRes.output.session ?? "")
+    assert.ok(session, JSON.stringify(capRes.output))
+    const { res } = await call("builder_tui_keys", {
+      session,
+      keys: [{ key: "a", repeat: 3 }],
+      keyDelayMs: 0,
+      waitAfterKeysMs: 25,
+      waitMs: 1500,
+      output: "lines",
+      stop: true,
+    })
+    assert.equal(res.output.ok, true, JSON.stringify(res.output))
+    assert.ok(!("screen" in res.output))
+    assert.equal(typeof res.output.lines, "number")
+  })
+
   test("buildMouseSequences: wheel/click/move dengan tombol dan clamp benar", () => {
     const E = "\u001b"
     assert.deepEqual(buildMouseSequences("wheel_down", { x: 5, y: 3, count: 2 }), [`${E}[<65;5;3M`, `${E}[<65;5;3M`])

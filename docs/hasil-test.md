@@ -1210,3 +1210,33 @@ lokal dengan tmux sungguhan.
 - Suite cepat lokal: tests 122, suites 22, pass 122, fail 0
   (duration_ms 62110.929664); typecheck bersih. Suite slow kini
   52 test, penuh via CI.
+
+## v0.39.0 — studio TUI: steps persisten, resize tengah sesi, delay/settle, output ringkas
+
+- **`steps` di `builder_tui_studio`**: 1–20 langkah berurutan
+  dalam satu sesi persisten (capture → events/resize → wait →
+  capture), termasuk resize di tengah sesi untuk memverifikasi
+  `on_resize` dan transisi seperti cache A→B→A dalam satu run.
+  Tiap langkah membawa `{label?, keys?, mouse?, resize?, waitFor?,
+  waitMs?, screenshot?}`; berhenti pada langkah gagal pertama.
+  `steps` dan `keys`/`mouse` top-level saling menutup.
+- **`keyDelayMs`**: jeda default antar-event per panggilan
+  `builder_tui_keys` (mengalahkan 100ms bawaan; `intervalMs`
+  per item tetap menang) — mencegah rangkaian key cepat
+  ter-coalesce oleh aplikasi pembaca lambat.
+- **`waitAfterKeysMs`**: tidur settle eksplisit sesudah semua
+  event terkirim dan sebelum polling stabilitas dimulai,
+  menghapus diagnosis palsu akibat capture pertama yang balapan
+  dengan redraw.
+- **Mode output `full|plain|lines`** di capture/keys/studio:
+  `plain` menghilangkan `screen_ansi`, `lines` menghilangkan
+  field screen sama sekali (hanya hitungan baris) untuk loop
+  capture hemat konteks. Audit/screenshot internal tetap
+  memakai layar penuh.
+- Test baru (3, cepat): steps multi-capture + resize tengah
+  jalan dengan output lines, penolakan steps+keys bersamaan,
+  dan penerimaan keyDelay/waitAfterKeys + output lines di
+  tui_keys — semuanya terverifikasi pada tmux sungguhan.
+- Suite cepat lokal: tests 125, suites 22, pass 125, fail 0
+  (duration_ms 124265.36964); typecheck bersih. Suite slow
+  penuh hanya via CI.

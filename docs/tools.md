@@ -326,6 +326,7 @@ Input:
 | `waitFor` | string |  | Regex (invalid regex = literal substring) expected in the plain screen; polling stops as soon as it matches, or at waitMs timeout with condition_met:false |
 | `stop` | boolean |  | Kill the session after capturing (sandbox diff reported and temp dir removed) |
 | `color` | boolean |  | Also return screen_ansi with ANSI color/style sequences (screen stays plain text) |
+| `output` | full \| plain \| lines |  | Screen shaping: full (default; screen + screen_ansi when color), plain (plain screen only, no ANSI), lines (no screen field, line count only — context-lean capture loops) |
 | `scrollbackLines` | integer |  | Also capture this many history lines above the visible pane on the final capture (default 0 = visible pane only; polling/waitFor stays on the visible pane) |
 | `env` | object (pola bebas) |  | Extra environment variables for the pane process, e.g. {"TERM":"xterm-256color","NO_COLOR":"1"} to force color-profile fallbacks deterministically |
 | `sandbox` | boolean |  | Run in a temp-dir sandbox with copied config files so the app cannot modify real project files (uses latest dist binary, or builds once into the sandbox for Go projects) |
@@ -352,6 +353,9 @@ Input:
 | `maxPollMs` | integer |  |  |
 | `stop` | boolean |  | Kill the session after capturing (sandbox diff reported and temp dir removed) |
 | `color` | boolean |  | Also return screen_ansi with ANSI color/style sequences (screen stays plain text) |
+| `keyDelayMs` | integer |  | Default inter-key gap for this call in ms (default 100; per-item intervalMs still wins). Raise to 300-500 for apps that coalesce fast key sequences into one event |
+| `waitAfterKeysMs` | integer |  | Explicit settle sleep after all events are sent, before screen polling starts (default 0). Avoids capturing a mid-redraw frame |
+| `output` | full \| plain \| lines |  | Screen shaping: full (default), plain (no screen_ansi), lines (no screen field, line count only) |
 
 Output (properti teratas): `ok`, `session`, `stopped`, `session_alive`, `cols`, `rows`, `lines`, `screen`, `screen_ansi`, `condition_met`, `sandbox_dir`, `sandbox_changed_files`, `truncated`, `error`
 
@@ -483,7 +487,7 @@ Output (properti teratas): `ok`, `type`, `apk`, `apk_mb`, `audit`, `audit_securi
 
 ## `builder_tui_studio`
 
-TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node/v). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.
+TUI Studio (pilot): one-shot orchestration for terminal UIs in common languages (go/rust/python/typescript/node/v). Auto-detects a run preset from project markers or takes an explicit command, captures the live screen, audits it, optionally sends keys, runs persistent multi-capture steps (capture→events/resize→wait→capture in one session), screenshots, and runs the size/theme matrix; returns one report. The tmux capture layer is language-agnostic (Go Bubble Tea, Rust ratatui, Python Textual, TS OpenTUI all render ANSI). Optional failOnSlop gate marks the report failed and lists fix suggestions; nothing is auto-fixed.
 
 Input:
 
@@ -498,6 +502,10 @@ Input:
 | `waitFor` | string |  | Wait until screen text matches this pattern/substring |
 | `keys` | array |  | Optional key/mouse steps forwarded to builder_tui_keys (strings like "Down", {key, repeat, intervalMs} objects, {paste} bracketed paste; mouse supports drag with from_x/from_y) |
 | `mouse` | object (pola bebas) |  |  |
+| `steps` | array<object> |  | Persistent multi-capture steps in ONE session: capture → step events/resize → wait → capture again (1-20 steps). Mutually exclusive with top-level keys/mouse; matrix still uses top-level keys/mouse per fresh session |
+| `keyDelayMs` | integer |  | Default inter-key gap forwarded to key steps (default 100) |
+| `waitAfterKeysMs` | integer |  | Settle sleep after key/mouse steps before capture polling (default 0) |
+| `output` | full \| plain \| lines |  | Screen shaping for the report and step screens: full (default), plain, lines (no screen fields, counts only) |
 | `env` | object (pola bebas) |  |  |
 | `screenshot` | boolean |  | Capture a PNG screenshot of the screen (default true) |
 | `matrix` | boolean |  | Also run the size/theme matrix (default: only when sizes/themes given) |
