@@ -73,8 +73,8 @@ export interface VpandaFetchOptions {
   helperPath: string
   /** Biner engine yang diteruskan ke op launch (`binary`) bila diketahui. */
   engineBinary?: string
-  /** Backend helper: "lightpanda" (default) atau "chromium" bila binernya ada. */
-  backend?: "lightpanda" | "chromium"
+  /** Backend helper: "lightpanda" (default), "chromium" bila binernya ada, atau "auto" (resolusi v-panda: Lightpanda bila ada, Chromium berikutnya). */
+  backend?: "lightpanda" | "chromium" | "auto"
   signal?: AbortSignal
   /** Expression JS yang dievaluasi sesudah navigasi (hasilnya objek halaman). */
   expression: string
@@ -91,7 +91,7 @@ export interface VpandaScreenshotOptions {
   timeoutMs: number
   helperPath: string
   engineBinary?: string
-  backend?: "lightpanda" | "chromium"
+  backend?: "lightpanda" | "chromium" | "auto"
   signal?: AbortSignal
 }
 
@@ -206,10 +206,31 @@ class VpandaSession {
     }
   }
 
-  async launchPage(backend: "lightpanda" | "chromium", engineBinary?: string): Promise<number> {
+  /**
+   * Versi protokol helper (v-panda ≥0.9.0, protocol v1). Helper
+   * lama menjawab "unknown op: ping" — itu diterima sebagai
+   * protokol legacy 0 agar helper terpasang lama tetap bekerja
+   * fail-open; protokol asing selain 0/1 ditolak dengan jelas.
+   */
+  async pingProtocol(): Promise<number> {
+    try {
+      const r = asRecord(await this.request({ op: "ping" }))
+      const p = typeof r.protocol === "number" ? r.protocol : 0
+      if (p !== 1 && p !== 0) throw new Error(`vpanda-helper protocol tidak didukung: got ${p}, expected 1`)
+      return p
+    } catch (err) {
+      if (err instanceof Error && /unknown op/.test(err.message)) return 0
+      throw err
+    }
+  }
+
+  async launchPage(backend: "lightpanda" | "chromium" | "auto", engineBinary?: string): Promise<number> {
     const launchPayload: Record<string, unknown> = { op: "launch", backend }
     if (engineBinary) launchPayload.binary = engineBinary
-    await this.request(launchPayload)
+    const launchRec = asRecord(await this.request(launchPayload))
+    if (typeof launchRec.protocol === "number" && launchRec.protocol !== 1) {
+      throw new Error(`vpanda-helper protocol tidak didukung: got ${launchRec.protocol}, expected 1`)
+    }
     const pageRec = asRecord(await this.request({ op: "new_page" }))
     const page = typeof pageRec.page === "number" ? pageRec.page : 0
     if (!page) throw new Error("vpanda-helper tidak mengembalikan id page dari new_page")
@@ -244,6 +265,7 @@ function openSession(helperPath: string, timeoutMs: number, signal?: AbortSignal
 export async function fetchViaVpanda(opts: VpandaFetchOptions): Promise<VpandaFetchResult> {
   const session = openSession(opts.helperPath, opts.timeoutMs, opts.signal)
   try {
+    await session.pingProtocol()
     const page = await session.launchPage(opts.backend ?? "lightpanda", opts.engineBinary)
     await session.request({
       op: "goto",
@@ -283,6 +305,7 @@ export async function screenshotViaVpanda(opts: VpandaScreenshotOptions): Promis
   const session = openSession(opts.helperPath, opts.timeoutMs, opts.signal)
   try {
     fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
+    await session.pingProtocol()
     const page = await session.launchPage(opts.backend ?? "lightpanda", opts.engineBinary)
     await session
       .request({ op: "emulate_viewport", page, width: opts.width, height: opts.height, device_scale_factor: 1, mobile: false })
@@ -297,13 +320,18 @@ export async function screenshotViaVpanda(opts: VpandaScreenshotOptions): Promis
       timeout_ms: Math.max(1, session.remaining()),
       wait_until: "load",
     })
-    await session.request({ op: "screenshot", page, path: opts.outFile, format: "png", full_page: false })
+    const shotRec = asRecord(
+      await session.request({ op: "screenshot", page, path: opts.outFile, format: "png", full_page: false }),
+    )
     await session.request({ op: "close" }).catch(() => undefined)
     let size = 0
     try {
       size = fs.statSync(opts.outFile).size
     } catch {}
     if (!size) throw new Error("vpanda screenshot tidak menghasilkan file")
+    if (typeof shotRec.bytes === "number" && shotRec.bytes !== size) {
+      throw new Error(`vpanda screenshot metadata bytes ${shotRec.bytes} != ukuran file ${size}`)
+    }
     return { ok: true, file: opts.outFile }
   } catch (err) {
     return { ok: false, error: session.withStderr(`vpanda screenshot gagal: ${err instanceof Error ? err.message : String(err)}`) }

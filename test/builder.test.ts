@@ -908,7 +908,7 @@ describe("builder_screenshot", () => {
     assert.ok(found === undefined || typeof found === "string")
   })
 
-  function writeFakeVpandaHelper(mode: "ok" | "fail-goto" | "hang"): string {
+  function writeFakeVpandaHelper(mode: "ok" | "fail-goto" | "hang" | "bad-protocol"): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpanda-fake-"))
     const file = path.join(dir, "vpanda-helper")
     const body = [
@@ -929,7 +929,8 @@ describe("builder_screenshot", () => {
       "    if (mode === 'hang' && req.op === 'launch') continue;",
       "    if (mode === 'fail-goto' && req.op === 'goto') { send(false, null, 'goto gagal contoh'); continue; }",
       "    if (req.op === 'goto') pageUrl = req.url;",
-      "    if (req.op === 'launch') send(true, { backend: 'lightpanda' });",
+      "    if (req.op === 'ping') send(true, { protocol: mode === 'bad-protocol' ? 99 : 1, pong: true });",
+      "    else if (req.op === 'launch') send(true, { backend: 'lightpanda', protocol: 1 });",
       "    else if (req.op === 'new_page') send(true, { page: 1 });",
       "    else if (req.op === 'goto') send(true, { url: pageUrl });",
       "    else if (req.op === 'evaluate_any') send(true, { title: 'Asli', url: pageUrl, html: '<html><body>Konten Asli</body></html>', text: 'Konten Asli' });",
@@ -979,6 +980,18 @@ describe("builder_screenshot", () => {
     if (!r.ok) assert.match(r.error, /goto gagal contoh/)
   })
 
+  test("fetchViaVpanda: protokol helper asing ditolak jelas, bukan diam-diam", async () => {
+    const helper = writeFakeVpandaHelper("bad-protocol")
+    const r = await fetchViaVpanda({
+      url: "https://contoh.test/halaman",
+      timeoutMs: 15000,
+      helperPath: helper,
+      expression: "({})",
+    })
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.match(r.error, /protocol tidak didukung: got 99/)
+  })
+
   test("fetchViaVpanda: helper menggantung dibunuh oleh timeout total", async () => {
     const helper = writeFakeVpandaHelper("hang")
     const t0 = Date.now()
@@ -1013,7 +1026,13 @@ describe("builder_screenshot", () => {
       if (prevLog === undefined) delete process.env.VPANDA_FAKE_LOG
       else process.env.VPANDA_FAKE_LOG = prevLog
     }
-    const logged = JSON.parse(fs.readFileSync(logFile, "utf8").trim().split("\n")[0])
+    const logged = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l))
+      .find((r: any) => r.op === "launch")
+    assert.ok(logged, "log harus memuat op launch")
     assert.equal(logged.op, "launch")
     assert.equal(logged.backend, "chromium")
     assert.equal(logged.binary, "/bin/chromium-contoh")

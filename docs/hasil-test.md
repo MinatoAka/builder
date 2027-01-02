@@ -1260,3 +1260,22 @@ lokal dengan tmux sungguhan.
   pada run default.
 - Suite cepat lokal: tests 126, suites 22, pass 126, fail 0
   (duration_ms 115577.291049); typecheck bersih.
+
+## v0.39.2 — selaras protokol helper v-panda v1 (v-panda 0.9.0)
+
+- Klien `vpanda.ts` kini memverifikasi protokol helper v1:
+  op `ping` sebelum launch dan field `protocol` pada hasil
+  launch harus `1`; protokol asing ditolak dengan error jelas.
+  Helper lama tanpa op `ping` diterima sebagai protokol legacy
+  0 (fail-open seperti sebelumnya).
+- Metadata screenshot baru v-panda (`bytes`, `backend`,
+  `pixel_accurate`, `width`, `height`) divalidasi sisi builder:
+  `bytes` harus sama dengan ukuran file aktual.
+- Tipe backend helper diperluas menerima `"auto"` (resolusi
+  internal v-panda) selain lightpanda/chromium eksplisit.
+- Test baru (1, cepat): protokol asing (99) dari helper palsu
+  ditolak dengan pesan jelas. Terverifikasi live dengan helper
+  terpasang hasil build v0.9.0: ping membalas protocol 1, tes
+  slow challenge Cloudflare dan screenshot langsung lulus.
+- Suite cepat lokal: tests 127, suites 22, pass 127, fail 0
+  (duration_ms 81005.441479); typecheck bersih.
