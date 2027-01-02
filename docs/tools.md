@@ -33,7 +33,7 @@ Total tool terdaftar: 44.
 | `builder_audit_web_security` | Audit web security patterns: eval/innerHTML-style XSS risks, insecure http:// resources, and missing/empty CSP. Give dir for static scan, ro… |
 | `builder_audit_apk_security` | Security-audit an APK manifest: dangerous permissions, exported components, cleartext traffic, and debuggable flag. permissions lists only t… |
 | `builder_tui_capture` | Start a TUI app in tmux PTY (default: go run . if go.mod exists) or re-capture a session; returns screen text. sandbox:true runs in a temp d… |
-| `builder_tui_keys` | Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, re… |
+| `builder_tui_keys` | Send keystrokes (Enter/Down/Tab names or literal text), bracketed paste ({paste:"..."} for long text to modern TUIs), or SGR mouse events (w… |
 | `builder_tui_audit` | Audit a TUI screen (live session or pasted text, ANSI welcome): width overflow, garbled encoding, leftover control chars, empty screen, misa… |
 | `builder_tui_render` | Render a TUI screen (live builder session or pasted text, ANSI colors preserved) into a self-contained dark-terminal HTML page. Write the ht… |
 | `builder_tui_gradient` | Gradient-color text per character (truecolor/256) from preset/stops/from-to, horizontal\\|vertical\\|diagonal. Returns ANSI, HTML preview, col… |
@@ -335,14 +335,14 @@ Output (properti teratas): `ok`, `session`, `stopped`, `session_alive`, `cols`, 
 
 ## `builder_tui_keys`
 
-Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events, 100ms default gap; apps with slow input reads that coalesce batched bytes into one event — e.g. V term.ui — may need intervalMs 300-500 for strict sequencing). Sandbox stop reports sandbox_changed_files.
+Send keystrokes (Enter/Down/Tab names or literal text), bracketed paste ({paste:"..."} for long text to modern TUIs), or SGR mouse events (wheel/click/move/drag with from_x/from_y) to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events, 100ms default gap; apps with slow input reads that coalesce batched bytes into one event — e.g. V term.ui — may need intervalMs 300-500 for strict sequencing). Sandbox stop reports sandbox_changed_files.
 
 Input:
 
 | Nama | Tipe | Wajib | Keterangan |
 |---|---|---|---|
 | `session` | string | ya | Session name from builder_tui_capture |
-| `keys` | array |  | Keys to send, e.g. ["Down", "Enter"], [{"key":"j","repeat":6},"pagedown"] |
+| `keys` | array |  | Keys to send, e.g. ["Down", "Enter"], [{"key":"j","repeat":6},"pagedown"], or [{"paste":"long text here"}] for bracketed paste |
 | `mouse` | object |  |  |
 | `resize` | object |  | Resize the live session window first (SIGWINCH to the app), then send keys/mouse |
 | `waitFor` | string |  | Regex/substring expected in the plain screen after the events; wait until it appears or waitMs elapses (condition_met reports which) |
@@ -496,7 +496,7 @@ Input:
 | `rows` | integer |  |  |
 | `waitMs` | integer |  |  |
 | `waitFor` | string |  | Wait until screen text matches this pattern/substring |
-| `keys` | array |  | Optional key/mouse steps forwarded to builder_tui_keys (strings like "Down" or {key, repeat, intervalMs} objects) |
+| `keys` | array |  | Optional key/mouse steps forwarded to builder_tui_keys (strings like "Down", {key, repeat, intervalMs} objects, {paste} bracketed paste; mouse supports drag with from_x/from_y) |
 | `mouse` | object (pola bebas) |  |  |
 | `env` | object (pola bebas) |  |  |
 | `screenshot` | boolean |  | Capture a PNG screenshot of the screen (default true) |

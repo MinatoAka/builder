@@ -1184,3 +1184,29 @@ lokal dengan tmux sungguhan.
 - Suite cepat lokal: tests 120, suites 22, pass 120, fail 0
   (duration_ms 61474.75831); typecheck bersih. Suite slow kini
   51 test, penuh via CI.
+
+## v0.38.0 — studio TUI modern: fidelitas render, drag, bracketed paste
+
+- `renderTuiHtml` kini mereproduksi fitur TUI modern yang
+  sebelumnya hilang/datang menyimpang di screenshot PNG:
+  reverse video (7/27, fg/bg tertukar efektif), strikethrough
+  (9/29), underline gaya titik-dua (4:0–4:5 → single/double/
+  wavy/dotted/dashed), SGR titik-dua truecolor/256
+  (`38:2::r:g:b`, `38:5:n`), dan hyperlink OSC 8 (hanya
+  http/https/mailto/file yang dirender sebagai tautan). Parser
+  tidak lagi menelan kode sesudah bentuk titik-dua sebagai NaN.
+  `ansiColorStats` ikut mengenali bentuk titik-dua.
+- Mouse: aksi baru `drag` (press di `from_x/from_y`, motion
+  bertombol terinterpolasi ke x/y, release) untuk seleksi/seret
+  ala OpenTUI; `buildMouseSequences` diekspor menguji urutannya.
+- Paste: item keys kini mendukung `{paste: "..."}` —
+  bracketed paste lewat tmux `load-buffer` + `paste-buffer -p`
+  (batas 100.000 char, buffer/file temp selalu dibersihkan),
+  urutan campuran key/paste dipertahankan apa adanya.
+- Test baru: unit render/stats/drag/paste (3, cepat) + slow
+  drag sungguhan pada aplikasi uji mouse dan slow bracketed
+  paste yang tiba utuh pada aplikasi yang mengaktifkan
+  bracketed paste.
+- Suite cepat lokal: tests 122, suites 22, pass 122, fail 0
+  (duration_ms 62110.929664); typecheck bersih. Suite slow kini
+  52 test, penuh via CI.

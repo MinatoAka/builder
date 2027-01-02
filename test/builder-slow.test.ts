@@ -445,8 +445,9 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
         "    moves = seen.count('E[<35;20;5M')",
         "    wheel = seen.count('E[<64;20;5M')",
         "    right = 1 if 'E[<2;7;4m' in seen else 0",
-        "    if moves >= 2 and right and wheel >= 25:",
-        "        print(f'RESULT MOVES:{moves} RIGHT:{right} WHEEL:{wheel}', flush=True)",
+        "    drag = 1 if 'E[<32;9;5M' in seen and 'E[<0;9;5m' in seen else 0",
+        "    if moves >= 2 and right and wheel >= 25 and drag:",
+        "        print(f'RESULT MOVES:{moves} RIGHT:{right} WHEEL:{wheel} DRAG:{drag}', flush=True)",
         "        break",
         "time.sleep(30)",
         "",
@@ -465,6 +466,9 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       const { parsed: click } = await call("builder_tui_keys", { session: cap.session, mouse: { action: "click", button: "right", x: 7, y: 4 }, waitMs: 1200 })
       assert.equal(click.ok, true, JSON.stringify(click))
       assert.deepEqual(click.mouse, { action: "click", x: 7, y: 4, count: 1, button: "right" })
+      const { parsed: drag } = await call("builder_tui_keys", { session: cap.session, mouse: { action: "drag", from_x: 4, from_y: 5, x: 9, y: 5 }, waitMs: 1200 })
+      assert.equal(drag.ok, true, JSON.stringify(drag))
+      assert.deepEqual(drag.mouse, { action: "drag", x: 9, y: 5, count: 1, button: "left", fromX: 4, fromY: 5 })
       const { parsed: after } = await call("builder_tui_keys", {
         session: cap.session,
         mouse: { action: "wheel_up", count: 25 },
@@ -474,8 +478,59 @@ slow("builder TUI: audit murni + capture/keys via tmux", () => {
       })
       assert.equal(after.ok, true, JSON.stringify(after))
       assert.equal(after.condition_met, true)
-      assert.match(after.screen, /MOVES:2 RIGHT:1 WHEEL:25/)
+      assert.match(after.screen, /MOVES:2 RIGHT:1 WHEEL:25 DRAG:1/)
       assert.deepEqual(after.mouse, { action: "wheel_up", x: 20, y: 5, count: 25 })
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("tui_keys paste: bracketed paste tiba utuh di aplikasi yang mengaktifkannya", async () => {
+    const root = tempRoot()
+    const script = path.join(root, "paste.py")
+    fs.writeFileSync(
+      script,
+      [
+        "import os, sys, tty, time",
+        "tty.setraw(sys.stdin.fileno())",
+        'sys.stdout.write("\\x1b[?2004hREADY-PASTE\\r\\n"); sys.stdout.flush()',
+        "os.set_blocking(0, False)",
+        "buf = b''",
+        "end = time.time() + 20",
+        "while time.time() < end:",
+        "    try:",
+        "        data = os.read(0, 4096)",
+        "    except BlockingIOError:",
+        "        time.sleep(0.02); continue",
+        "    if not data:",
+        "        continue",
+        "    buf += data",
+        "    if b'\\x1b[201~' in buf:",
+        "        start = buf.find(b'\\x1b[200~')",
+        "        content = buf[start + 6:buf.find(b'\\x1b[201~')].replace(b'\\r', b'|').replace(b'\\n', b'|')",
+        "        print('PASTED:' + content.decode(errors='replace').replace('\\n', '|'), flush=True)",
+        "        break",
+        "time.sleep(30)",
+        "",
+      ].join("\n"),
+    )
+    const { call, cleanup } = await loadPlugin(root)
+    try {
+      const { parsed: cap } = await call("builder_tui_capture", { command: ["python3", script], cols: 60, rows: 12, waitMs: 4000, waitFor: "READY-PASTE" })
+      if (!cap.ok) {
+        assert.match(cap.error, /tmux|sesi/)
+        return
+      }
+      const { parsed: after } = await call("builder_tui_keys", {
+        session: cap.session,
+        keys: [{ paste: "halo paste\nbaris kedua" }],
+        waitMs: 8000,
+        waitFor: "PASTED:halo paste|baris kedua",
+        stop: true,
+      })
+      assert.equal(after.ok, true, JSON.stringify(after))
+      assert.equal(after.condition_met, true)
+      assert.match(after.screen, /PASTED:halo paste\|baris kedua/)
     } finally {
       cleanup()
     }

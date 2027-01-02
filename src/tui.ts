@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { runCommand } from "./build.ts"
 import { findExecutable } from "./screenshot.ts"
@@ -108,12 +109,29 @@ export function ansiColorStats(text: string): AnsiColorStats {
   let dim = false
   let italic = false
   let underline = false
-  const re = /\u001b\[([0-9;]*)m/g
+  const re = /\u001b\[([0-9;:]*)m/g
   let m: RegExpExecArray | null
   while ((m = re.exec(text)) !== null) {
-    const codes = (m[1] || "0").split(";").filter(Boolean).map((n) => Number(n))
-    for (let i = 0; i < codes.length; i++) {
-      const c = codes[i]
+    const parts = (m[1] || "0").split(";")
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (!part) continue
+      if (part.includes(":")) {
+        // Bentuk titik-dua: 4:3 underline, 38:5:n / 38:2::r:g:b warna.
+        const seg = part.split(":")
+        const cm = Number(seg[0])
+        if (cm === 4 && seg[1] !== undefined && seg[1] !== "0") underline = true
+        else if (cm === 38 || cm === 48) {
+          const set = cm === 38 ? fg : bg
+          if (seg[1] === "5" && seg[2] !== undefined) set.add(`256:${seg[2]}`)
+          else if (seg[1] === "2") {
+            set.add(`rgb:${seg.slice(-3).join(",")}`)
+            truecolor = true
+          }
+        }
+        continue
+      }
+      const c = Number(part)
       // Statistik menghitung warna yang PERNAH dipakai layar — kode
       // reset/default tidak mengurangi hitungan.
       if (c === 1) bold = true
@@ -122,11 +140,11 @@ export function ansiColorStats(text: string): AnsiColorStats {
       else if (c === 4) underline = true
       else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) fg.add(`s${c}`)
       else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) bg.add(`s${c}`)
-      else if ((c === 38 || c === 48) && codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-        ;(c === 38 ? fg : bg).add(`256:${codes[i + 2]}`)
+      else if ((c === 38 || c === 48) && Number(parts[i + 1]) === 5 && parts[i + 2] !== undefined) {
+        ;(c === 38 ? fg : bg).add(`256:${parts[i + 2]}`)
         i += 2
-      } else if ((c === 38 || c === 48) && codes[i + 1] === 2 && codes[i + 2] !== undefined) {
-        ;(c === 38 ? fg : bg).add(`rgb:${codes[i + 2]},${codes[i + 3] ?? 0},${codes[i + 4] ?? 0}`)
+      } else if ((c === 38 || c === 48) && Number(parts[i + 1]) === 2 && parts[i + 2] !== undefined) {
+        ;(c === 38 ? fg : bg).add(`rgb:${parts[i + 2]},${parts[i + 3] ?? 0},${parts[i + 4] ?? 0}`)
         truecolor = true
         i += 4
       }
@@ -595,23 +613,49 @@ export function renderTuiHtml(text: string, opts: { title?: string } = {}): stri
     dim: boolean
     italic: boolean
     underline: boolean
+    underlineStyle: string
+    reverse: boolean
+    strike: boolean
   }
-  const state: StyleState = { bold: false, dim: false, italic: false, underline: false }
+  const state: StyleState = { bold: false, dim: false, italic: false, underline: false, underlineStyle: "1", reverse: false, strike: false }
+  // Warna default terminal halaman render (samakan dengan <pre> di bawah).
+  const DEFAULT_FG = "#e5e5e5"
+  const DEFAULT_BG = "#0d1117"
   const styleOf = (s: StyleState): string => {
     const parts: string[] = []
-    if (s.fg) parts.push(`color:${s.fg}`)
-    if (s.bg) parts.push(`background:${s.bg}`)
+    const fgEff = s.reverse ? (s.bg ?? DEFAULT_BG) : s.fg
+    const bgEff = s.reverse ? (s.fg ?? DEFAULT_FG) : s.bg
+    if (fgEff) parts.push(`color:${fgEff}`)
+    if (bgEff) parts.push(`background:${bgEff}`)
     if (s.bold) parts.push("font-weight:700")
     if (s.dim) parts.push("opacity:.65")
     if (s.italic) parts.push("font-style:italic")
-    if (s.underline) parts.push("text-decoration:underline")
+    const decorations: string[] = []
+    if (s.underline) {
+      const word = { "2": "double", "3": "wavy", "4": "dotted", "5": "dashed" }[s.underlineStyle]
+      decorations.push(word ? `underline ${word}` : "underline")
+    }
+    if (s.strike) decorations.push("line-through")
+    if (decorations.length) parts.push(`text-decoration:${decorations.join(" ")}`)
     return parts.join(";")
   }
 
   let body = ""
   let openStyle: string | null = null
+  let currentLink: string | null = null
+  let openLink: string | null = null
+  const escapeAttr = (s: string): string => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
   const emit = (chunk: string) => {
     if (!chunk) return
+    if (currentLink !== openLink) {
+      if (openStyle) {
+        body += "</span>"
+        openStyle = null
+      }
+      if (openLink) body += "</a>"
+      openLink = currentLink
+      if (openLink) body += `<a href="${escapeAttr(openLink)}">`
+    }
     const style = styleOf(state)
     if (style !== openStyle) {
       if (openStyle) body += "</span>"
@@ -621,34 +665,65 @@ export function renderTuiHtml(text: string, opts: { title?: string } = {}): stri
     body += escapeHtml(chunk)
   }
 
-  const applySgr = (codes: number[]) => {
-    for (let i = 0; i < codes.length; i++) {
-      const c = codes[i]
+  const applySgr = (rawParts: string[]) => {
+    for (let i = 0; i < rawParts.length; i++) {
+      const part = rawParts[i]
+      if (part.includes(":")) {
+        // Bentuk titik-dua modern (mis. 4:3 curly underline,
+        // 38:2::r:g:b truecolor): tangani per segmen, jangan sampai
+        // Number("4:3")=NaN menelan kode berikutnya.
+        const seg = part.split(":")
+        const cm = Number(seg[0])
+        if (cm === 4) {
+          state.underline = seg[1] !== undefined && seg[1] !== "0"
+          state.underlineStyle = seg[1] ?? "1"
+        } else if ((cm === 38 || cm === 48) && seg[1] === "5" && seg[2] !== undefined) {
+          if (cm === 38) state.fg = palette256(Number(seg[2]))
+          else state.bg = palette256(Number(seg[2]))
+        } else if ((cm === 38 || cm === 48) && seg[1] === "2") {
+          const rgbSegs = seg.slice(-3).map(Number)
+          const rgb = `rgb(${rgbSegs[0] ?? 0},${rgbSegs[1] ?? 0},${rgbSegs[2] ?? 0})`
+          if (cm === 38) state.fg = rgb
+          else state.bg = rgb
+        }
+        continue
+      }
+      const c = Number(part)
+      const next = (): number => Number(rawParts[i + 1])
       if (c === 0) {
         state.fg = undefined
         state.bg = undefined
         state.bold = state.dim = state.italic = state.underline = false
+        state.underlineStyle = "1"
+        state.reverse = false
+        state.strike = false
       } else if (c === 1) state.bold = true
       else if (c === 2) state.dim = true
       else if (c === 3) state.italic = true
-      else if (c === 4) state.underline = true
+      else if (c === 4) {
+        state.underline = true
+        state.underlineStyle = "1"
+      } else if (c === 7) state.reverse = true
+      else if (c === 9) state.strike = true
       else if (c === 22) {
         state.bold = false
         state.dim = false
       } else if (c === 23) state.italic = false
       else if (c === 24) state.underline = false
+      else if (c === 27) state.reverse = false
+      else if (c === 29) state.strike = false
       else if (c === 39) state.fg = undefined
       else if (c === 49) state.bg = undefined
       else if (c >= 30 && c <= 37) state.fg = ANSI16[c - 30]
       else if (c >= 90 && c <= 97) state.fg = ANSI16[c - 90 + 8]
       else if (c >= 40 && c <= 47) state.bg = ANSI16[c - 40]
       else if (c >= 100 && c <= 107) state.bg = ANSI16[c - 100 + 8]
-      else if ((c === 38 || c === 48) && codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-        if (c === 38) state.fg = palette256(codes[i + 2])
-        else state.bg = palette256(codes[i + 2])
+      else if ((c === 38 || c === 48) && next() === 5 && rawParts[i + 2] !== undefined) {
+        if (c === 38) state.fg = palette256(Number(rawParts[i + 2]))
+        else state.bg = palette256(Number(rawParts[i + 2]))
         i += 2
-      } else if ((c === 38 || c === 48) && codes[i + 1] === 2 && codes[i + 2] !== undefined) {
-        const rgb = `rgb(${codes[i + 2]},${codes[i + 3] ?? 0},${codes[i + 4] ?? 0})`
+      } else if ((c === 38 || c === 48) && next() === 2 && rawParts[i + 2] !== undefined) {
+        const rgb = `rgb(${Number(rawParts[i + 2])},${Number(rawParts[i + 3]) || 0},${Number(rawParts[i + 4]) || 0})`
         if (c === 38) state.fg = rgb
         else state.bg = rgb
         i += 4
@@ -656,16 +731,26 @@ export function renderTuiHtml(text: string, opts: { title?: string } = {}): stri
     }
   }
 
-  const tokenRe = /\u001b\[([0-9;]*)m|\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g
+  const tokenRe = /\u001b\[([0-9;:]*)m|(\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\))|\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g
   let last = 0
   let m: RegExpExecArray | null
   while ((m = tokenRe.exec(text)) !== null) {
     emit(text.slice(last, m.index))
-    if (m[1] !== undefined) applySgr((m[1] || "0").split(";").filter(Boolean).map(Number))
+    if (m[2] !== undefined) {
+      // OSC 8 hyperlink: ESC]8;<params>;<URI> (BEL/ST). URI kosong =
+      // penutup. Hanya skema aman yang dirender sebagai tautan.
+      const content = m[2].replace(/^\u001b\]8;/, "").replace(/(?:\u0007|\u001b\\)$/, "")
+      const sep = content.indexOf(";")
+      const uri = sep >= 0 ? content.slice(sep + 1) : ""
+      currentLink = /^(https?:\/\/|mailto:|file:\/\/)/i.test(uri) ? uri : null
+    } else if (m[1] !== undefined) {
+      applySgr(m[1] === "" ? ["0"] : m[1].split(";"))
+    }
     last = tokenRe.lastIndex
   }
   emit(text.slice(last))
   if (openStyle) body += "</span>"
+  if (openLink) body += "</a>"
 
   const title = escapeHtml(opts.title?.trim() || "TUI")
   return [
@@ -674,6 +759,7 @@ export function renderTuiHtml(text: string, opts: { title?: string } = {}): stri
     `<title>${title}</title>`,
     "<style>",
     "body{margin:0;background:#0d1117;display:flex;justify-content:center;padding:24px}",
+    "a{color:inherit;text-decoration:inherit}",
     "pre{margin:0;background:#0d1117;color:#e5e5e5;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}",
     "</style></head><body>",
     `<pre>${body}</pre>`,
@@ -913,7 +999,41 @@ export async function sendTuiKeys(
   return true
 }
 
-export type TuiMouseAction = "wheel_up" | "wheel_down" | "click" | "move"
+/**
+ * Tempel teks sebagai bracketed paste (ESC[200~ … ESC[201~ bila
+ * aplikasi mengaktifkannya, mis. OpenTUI/editor modern) lewat
+ * tmux load-buffer + paste-buffer -p. Ini jalur kirim teks panjang
+ * yang benar untuk TUI modern — mengetiknya per karakter dengan
+ * jeda akan terbaca sebagai urutan keystroke lambat oleh app.
+ * Teks dibatasi 100.000 char; buffer dan file temp selalu dibersihkan.
+ */
+export async function pasteTuiText(
+  session: string,
+  text: string,
+  root: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  await sweepExpiredTuiSessions()
+  if (!text || text.length > 100_000) return false
+  const name = `builder-paste-${crypto.randomBytes(6).toString("hex")}`
+  const tmpFile = path.join(os.tmpdir(), `${name}.txt`)
+  try {
+    fs.writeFileSync(tmpFile, text, "utf8")
+    const loaded = await tmux(["load-buffer", "-b", name, tmpFile], root, signal)
+    if (loaded.code !== 0 || loaded.spawnError) return false
+    const pasted = await tmux(["paste-buffer", "-p", "-b", name, "-t", session], root, signal)
+    if (pasted.code !== 0 || pasted.spawnError) return false
+    touchTuiSession(session, root)
+    return true
+  } finally {
+    await tmux(["delete-buffer", "-b", name], root).catch(() => undefined)
+    try {
+      fs.unlinkSync(tmpFile)
+    } catch {}
+  }
+}
+
+export type TuiMouseAction = "wheel_up" | "wheel_down" | "click" | "move" | "drag"
 
 export type TuiMouseButton = "left" | "middle" | "right"
 
@@ -926,17 +1046,37 @@ export const TUI_MOUSE_CHUNK = 10
  * `move` memakai 35 (motion tanpa tombol), klik memakai press
  * (`...M`) lalu release (`...m`) dengan tombol sesuai `button`
  * (left=0, middle=1, right=2). `count` mengulang press/motion.
+ * `drag` menekan tombol di dari (`fromX`/`fromY`, default sama
+ * dengan x/y) lalu mengirim motion bertombol interpolasi menuju
+ * (x, y) dan release di tujuan — bentuk yang dibaca TUI modern
+ * (OpenTUI dsb.) sebagai seleksi teks/seret.
  */
 export function buildMouseSequences(
   action: TuiMouseAction,
-  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton } = {},
+  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton; fromX?: number; fromY?: number } = {},
 ): string[] {
-  const x = Math.min(500, Math.max(1, Math.round(opts.x ?? 1) || 1))
-  const y = Math.min(500, Math.max(1, Math.round(opts.y ?? 1) || 1))
+  const clampCoord = (v: number | undefined, dflt: number): number => Math.min(500, Math.max(1, Math.round(v ?? dflt) || dflt))
+  const x = clampCoord(opts.x, 1)
+  const y = clampCoord(opts.y, 1)
   const count = Math.min(50, Math.max(1, Math.round(opts.count ?? 1) || 1))
   const clickButton = opts.button === "middle" ? 1 : opts.button === "right" ? 2 : 0
-  const button = action === "wheel_up" ? 64 : action === "wheel_down" ? 65 : action === "move" ? 35 : clickButton
   const seqs: string[] = []
+  if (action === "drag") {
+    const fx = clampCoord(opts.fromX, x)
+    const fy = clampCoord(opts.fromY, y)
+    const steps = Math.min(100, Math.max(1, Math.round(Math.max(Math.abs(x - fx), Math.abs(y - fy)) || 1)))
+    for (let r = 0; r < count; r++) {
+      seqs.push(`\u001b[<${clickButton};${fx};${fy}M`)
+      for (let s = 1; s <= steps; s++) {
+        const mx = Math.round(fx + ((x - fx) * s) / steps)
+        const my = Math.round(fy + ((y - fy) * s) / steps)
+        seqs.push(`\u001b[<${32 + clickButton};${mx};${my}M`)
+      }
+      seqs.push(`\u001b[<${clickButton};${x};${y}m`)
+    }
+    return seqs
+  }
+  const button = action === "wheel_up" ? 64 : action === "wheel_down" ? 65 : action === "move" ? 35 : clickButton
   for (let i = 0; i < count; i++) seqs.push(`\u001b[<${button};${x};${y}M`)
   if (action === "click") seqs.push(`\u001b[<${button};${x};${y}m`)
   return seqs
@@ -955,7 +1095,7 @@ export function buildMouseSequences(
 export async function sendTuiMouse(
   session: string,
   action: TuiMouseAction,
-  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton },
+  opts: { x?: number; y?: number; count?: number; button?: TuiMouseButton; fromX?: number; fromY?: number },
   root: string,
   signal?: AbortSignal,
 ): Promise<boolean> {

@@ -54,6 +54,7 @@ import {
   gradientText,
   hasTuiSession,
   killTuiSession,
+  pasteTuiText,
   renderTuiHtml,
   resizeTuiSession,
   scanTuiSourceSlop,
@@ -1468,10 +1469,13 @@ function buildTools(state: State) {
     if (!session || !state.tuiSessions.has(session)) {
       return jsonResult({ ok: false, session, screen: "", error: `sesi TUI tidak dikenal: ${session || "(kosong)"} — buat dulu dengan builder_tui_capture` })
     }
-    // Keys: string ("j", "Enter") atau objek {key, repeat?, intervalMs?}.
-    // Repeat dipecah menjadi event ketukan terpisah (lihat sendTuiKeys).
-    const expandedKeys: string[] = []
-    const expandedDelays: number[] = []
+    // Keys: string ("j", "Enter"), objek {key, repeat?, intervalMs?},
+    // atau objek {paste: "..."} untuk bracketed paste teks panjang
+    // (jalur benar TUI modern; repeat mengulang paste yang sama).
+    // Urutan campuran key/paste dipertahankan persis seperti ditulis.
+    // Repeat dipecah menjadi event ketukan terpisah (sendTuiKeys).
+    type KeySeqItem = { kind: "key"; key: string; delay: number } | { kind: "paste"; text: string }
+    const seqItems: KeySeqItem[] = []
     const rawKeys: unknown[] = Array.isArray(input?.keys) ? input.keys : []
     if (rawKeys.length > 50) {
       return jsonResult({ ok: false, session, screen: "", error: "keys maks. 50 item" })
@@ -1479,33 +1483,35 @@ function buildTools(state: State) {
     for (const item of rawKeys) {
       if (typeof item === "string") {
         if (!item || item.length > 100) continue
-        expandedKeys.push(item)
-        expandedDelays.push(TUI_KEY_DEFAULT_DELAY_MS)
+        seqItems.push({ kind: "key", key: item, delay: TUI_KEY_DEFAULT_DELAY_MS })
       } else if (item && typeof item === "object") {
         const o = item as Record<string, unknown>
+        const repeat = clampInt(o.repeat, 1, 1, 100) ?? 1
+        if (typeof o.paste === "string" && o.paste.length > 0 && o.paste.length <= 100_000) {
+          for (let i = 0; i < repeat; i++) seqItems.push({ kind: "paste", text: o.paste })
+          continue
+        }
         const k = typeof o.key === "string" ? o.key : ""
         if (!k || k.length > 100) continue
-        const repeat = clampInt(o.repeat, 1, 1, 100) ?? 1
         const interval = clampInt(o.intervalMs, TUI_KEY_DEFAULT_DELAY_MS, 0, 2000) ?? TUI_KEY_DEFAULT_DELAY_MS
         for (let i = 0; i < repeat; i++) {
-          expandedKeys.push(k)
-          expandedDelays.push(interval)
+          seqItems.push({ kind: "key", key: k, delay: interval })
         }
       }
-      if (expandedKeys.length > 200) {
+      if (seqItems.length > 200) {
         return jsonResult({ ok: false, session, screen: "", error: "total event key melebihi 200 (setelah repeat)" })
       }
     }
-    let mouseEvent: { action: "wheel_up" | "wheel_down" | "click" | "move"; x: number; y: number; count: number; button?: "left" | "middle" | "right" } | undefined
+    let mouseEvent: { action: "wheel_up" | "wheel_down" | "click" | "move" | "drag"; x: number; y: number; count: number; button?: "left" | "middle" | "right"; fromX?: number; fromY?: number } | undefined
     if (input?.mouse !== undefined) {
       const m = (input.mouse ?? {}) as Record<string, unknown>
       const action = typeof m.action === "string" ? m.action : ""
-      if (action !== "wheel_up" && action !== "wheel_down" && action !== "click" && action !== "move") {
+      if (action !== "wheel_up" && action !== "wheel_down" && action !== "click" && action !== "move" && action !== "drag") {
         return jsonResult({
           ok: false,
           session,
           screen: "",
-          error: 'mouse.action harus "wheel_up", "wheel_down", "click", atau "move"',
+          error: 'mouse.action harus "wheel_up", "wheel_down", "click", "move", atau "drag"',
         })
       }
       const buttonRaw = typeof m.button === "string" ? m.button : ""
@@ -1527,10 +1533,16 @@ function buildTools(state: State) {
         x: clampInt(m.x, centerX, 1, 500) ?? centerX,
         y: clampInt(m.y, centerY, 1, 500) ?? centerY,
         count: clampInt(m.count, 1, 1, 50) ?? 1,
-        ...(action === "click" ? { button: (buttonRaw || "left") as "left" | "middle" | "right" } : {}),
+        ...(action === "click" || action === "drag" ? { button: (buttonRaw || "left") as "left" | "middle" | "right" } : {}),
+        ...(action === "drag"
+          ? {
+              fromX: clampInt(m.from_x, centerX, 1, 500) ?? centerX,
+              fromY: clampInt(m.from_y, centerY, 1, 500) ?? centerY,
+            }
+          : {}),
       }
     }
-    if (!expandedKeys.length && !mouseEvent && input?.resize === undefined) {
+    if (!seqItems.length && !mouseEvent && input?.resize === undefined) {
       return jsonResult({ ok: false, session, screen: "", error: "keys tidak kosong (maks. 50 item), atau beri mouse/resize" })
     }
     const waitFor = typeof input?.waitFor === "string" && input.waitFor.length > 0 ? input.waitFor : undefined
@@ -1560,9 +1572,36 @@ function buildTools(state: State) {
         cur.rows = nr
       }
     }
-    if (expandedKeys.length && !(await sendTuiKeys(session, expandedKeys, root, ctx?.signal, expandedDelays))) {
+    // Eksekusi urutan campuran key/paste apa adanya: key dikirim
+    // satu per panggilan melalui sendTuiKeys (jeda antar-item
+    // sesuai delay item; paste memakai jeda default sesudahnya).
+    let seqFailedItem: KeySeqItem | undefined
+    for (let i = 0; i < seqItems.length; i++) {
+      const item = seqItems[i]
+      const okItem =
+        item.kind === "paste"
+          ? await pasteTuiText(session, item.text, root, ctx?.signal)
+          : await sendTuiKeys(session, [item.key], root, ctx?.signal, [])
+      if (!okItem) {
+        seqFailedItem = item
+        break
+      }
+      if (i < seqItems.length - 1) {
+        const d = item.kind === "paste" ? TUI_KEY_DEFAULT_DELAY_MS : item.delay
+        if (d > 0) await new Promise((r) => setTimeout(r, Math.min(2000, d)))
+      }
+    }
+    if (seqFailedItem) {
       discardTuiSession(session)
-      return jsonResult({ ok: false, session, screen: "", error: "gagal mengirim key ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)" })
+      return jsonResult({
+        ok: false,
+        session,
+        screen: "",
+        error:
+          seqFailedItem.kind === "paste"
+            ? "gagal menempel teks ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)"
+            : "gagal mengirim key ke sesi tmux (proses TUI mungkin sudah berakhir sejak capture terakhir; buat sesi baru dengan builder_tui_capture)",
+      })
     }
     if (mouseEvent && !(await sendTuiMouse(session, mouseEvent.action, mouseEvent, root, ctx?.signal))) {
       discardTuiSession(session)
@@ -4334,7 +4373,7 @@ export default Plugin.define({
       editor.add({
         name: "tui_keys",
         description:
-          "Send keystrokes (Enter/Down/Tab names or literal text) or SGR mouse events to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events, 100ms default gap; apps with slow input reads that coalesce batched bytes into one event — e.g. V term.ui — may need intervalMs 300-500 for strict sequencing). Sandbox stop reports sandbox_changed_files.",
+          "Send keystrokes (Enter/Down/Tab names or literal text), bracketed paste ({paste:\"...\"} for long text to modern TUIs), or SGR mouse events (wheel/click/move/drag with from_x/from_y) to a TUI session, wait, return fresh screen. Keys may be {key, repeat, intervalMs} (repeats sent as separate events, 100ms default gap; apps with slow input reads that coalesce batched bytes into one event — e.g. V term.ui — may need intervalMs 300-500 for strict sequencing). Sandbox stop reports sandbox_changed_files.",
         input: {
           type: "object",
           properties: {
@@ -4348,24 +4387,26 @@ export default Plugin.define({
                     type: "object",
                     properties: {
                       key: { type: "string" },
+                      paste: { type: "string", maxLength: 100000, description: "Bracketed-paste text (ignored when empty; repeat repeats the paste)" },
                       repeat: { type: "integer", minimum: 1, maximum: 100 },
                       intervalMs: { type: "integer", minimum: 0, maximum: 2000 },
                     },
-                    required: ["key"],
                     additionalProperties: false,
                   },
                 ],
               },
-              description: "Keys to send, e.g. [\"Down\", \"Enter\"], [{\"key\":\"j\",\"repeat\":6},\"pagedown\"]",
+              description: "Keys to send, e.g. [\"Down\", \"Enter\"], [{\"key\":\"j\",\"repeat\":6},\"pagedown\"], or [{\"paste\":\"long text here\"}] for bracketed paste",
             },
             mouse: {
               type: "object",
               properties: {
-                action: { type: "string", enum: ["wheel_up", "wheel_down", "click", "move"] },
-                x: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell column (default: session center column)" },
-                y: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell row (default: session center row)" },
+                action: { type: "string", enum: ["wheel_up", "wheel_down", "click", "move", "drag"] },
+                x: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell column (default: session center column; drag target)" },
+                y: { type: "integer", minimum: 1, maximum: 500, description: "1-based cell row (default: session center row; drag target)" },
+                from_x: { type: "integer", minimum: 1, maximum: 500, description: "Drag start column (default: session center column; drag only)" },
+                from_y: { type: "integer", minimum: 1, maximum: 500, description: "Drag start row (default: session center row; drag only)" },
                 count: { type: "integer", minimum: 1, maximum: 50, description: "Wheel notches / repeated presses or motions (default 1)" },
-                button: { type: "string", enum: ["left", "middle", "right"], description: "Mouse button for click press+release (default left; click only)" },
+                button: { type: "string", enum: ["left", "middle", "right"], description: "Mouse button for click press+release / drag hold (default left)" },
               },
               required: ["action"],
               additionalProperties: false,
@@ -4671,7 +4712,7 @@ export default Plugin.define({
             rows: { type: "integer", minimum: 10, maximum: 100 },
             waitMs: { type: "integer", minimum: 100, maximum: 30000 },
             waitFor: { type: "string", description: "Wait until screen text matches this pattern/substring" },
-            keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] }, description: "Optional key/mouse steps forwarded to builder_tui_keys (strings like \"Down\" or {key, repeat, intervalMs} objects)" },
+            keys: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: true }] }, description: "Optional key/mouse steps forwarded to builder_tui_keys (strings like \"Down\", {key, repeat, intervalMs} objects, {paste} bracketed paste; mouse supports drag with from_x/from_y)" },
             mouse: { type: "object", additionalProperties: true },
             env: { type: "object", additionalProperties: true },
             screenshot: { type: "boolean", description: "Capture a PNG screenshot of the screen (default true)" },

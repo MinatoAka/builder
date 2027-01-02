@@ -28,7 +28,7 @@ import { buildScreenshotArgs, clampScreenshotSize, findBrowser, isDeadSnapStub, 
 import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
 import { fetchViaVpanda, findVpandaHelper, screenshotViaVpanda } from "../src/vpanda.ts"
 import { CdpClient } from "../src/cdp.ts"
-import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
+import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, pasteTuiText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
 const BUILDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -610,6 +610,37 @@ describe("plugin wiring + builder_write_file", () => {
     ])
     assert.deepEqual(buildMouseSequences("move", { x: 20, y: 5, count: 2 }), [`${E}[<35;20;5M`, `${E}[<35;20;5M`])
     assert.deepEqual(buildMouseSequences("wheel_down", { x: 0, y: 9999, count: 999 }), Array(50).fill(`${E}[<65;1;500M`))
+    // Drag: press di asal, motion bertombol (32+button) terinterpolasi, release di tujuan.
+    assert.deepEqual(buildMouseSequences("drag", { fromX: 2, fromY: 2, x: 5, y: 2 }), [
+      `${E}[<0;2;2M`,
+      `${E}[<32;3;2M`,
+      `${E}[<32;4;2M`,
+      `${E}[<32;5;2M`,
+      `${E}[<0;5;2m`,
+    ])
+    assert.deepEqual(buildMouseSequences("drag", { fromX: 3, fromY: 3, x: 3, y: 3, button: "right" }), [
+      `${E}[<2;3;3M`,
+      `${E}[<34;3;3M`,
+      `${E}[<2;3;3m`,
+    ])
+  })
+
+  test("renderTuiHtml: reverse/strike/underline-style/truecolor titik-dua/OSC8 hyperlink aman", () => {
+    const E = "\u001b"
+    const html = renderTuiHtml(
+      `${E}[7mrev${E}[0m ${E}[9;4:3mstrike-curly${E}[0m ${E}[38:2::255:128:0morange${E}[0m ${E}]8;;https://contoh.test/x${E}\\link-text${E}]8;;${E}\\ ${E}]8;;javascript:alert(1)${E}\\evil${E}]8;;${E}\\`,
+    )
+    assert.match(html, /background:#e5e5e5/)
+    assert.match(html, /line-through/)
+    assert.match(html, /underline wavy/)
+    assert.match(html, /rgb\(255,128,0\)/)
+    assert.match(html, /<a href="https:\/\/contoh\.test\/x">link-text<\/a>/)
+    assert.doesNotMatch(html, /href="javascript:/)
+    const stats = ansiColorStats(`${E}[4:3m${E}[38:2::10:20:30m${E}[48:5:200m`)
+    assert.equal(stats.underline, true)
+    assert.equal(stats.truecolor, true)
+    assert.ok(stats.fg_colors >= 1)
+    assert.ok(stats.bg_colors >= 1)
   })
 
   test("sendTuiKeys: satu panggilan tmux per key + jeda default anti-coalescing 100ms", async () => {
@@ -630,6 +661,31 @@ describe("plugin wiring + builder_write_file", () => {
     } finally {
       process.env.PATH = prevPath
     }
+  })
+
+  test("pasteTuiText: load-buffer + paste-buffer -p + delete-buffer, file temp dibersihkan", async () => {
+    const root = tempRoot()
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const argsFile = path.join(root, "tmux-args.txt")
+    fs.writeFileSync(path.join(binDir, "tmux"), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${argsFile}'\nprintf '%s\\n' '---' >> '${argsFile}'\nexit 0\n`)
+    fs.chmodSync(path.join(binDir, "tmux"), 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      assert.equal(await pasteTuiText("sesi-uji", "teks tempel\nbaris kedua", root), true)
+      assert.equal(await pasteTuiText("sesi-uji", "", root), false)
+      assert.equal(await pasteTuiText("sesi-uji", "x".repeat(100_001), root), false)
+    } finally {
+      process.env.PATH = prevPath
+    }
+    const log = fs.readFileSync(argsFile, "utf8")
+    assert.match(log, /load-buffer/)
+    assert.match(log, /paste-buffer/)
+    assert.match(log, /-p/)
+    assert.match(log, /delete-buffer/)
+    const tmpLine = log.split("\n").find((l) => l.includes("builder-paste-") && l.endsWith(".txt"))
+    assert.ok(tmpLine && !fs.existsSync(tmpLine), `file temp harus dibersihkan: ${tmpLine}`)
   })
 
   test("write valid menulis file dan balas {ok,path}", async () => {
