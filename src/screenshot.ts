@@ -1,6 +1,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { spawn } from "node:child_process"
+import { findVpandaHelper, screenshotViaVpanda } from "./vpanda.ts"
 
 export interface ScreenshotOptions {
   url: string
@@ -9,6 +10,8 @@ export interface ScreenshotOptions {
   height: number
   timeoutMs: number
   browserPath?: string
+  /** Path vpanda-helper (V) untuk jalur screenshot pertama; default env BUILDER_VPANDA_HELPER → PATH → ~/.local/bin. */
+  helperPath?: string
   /** "light" | "dark" — diteruskan sebagai --force-prefers-color-scheme */
   colorScheme?: string
   signal?: AbortSignal
@@ -109,6 +112,34 @@ export function findExecutable(name: string): string | undefined {
   return undefined
 }
 
+/**
+ * True bila `p` adalah script stub transisi Ubuntu yang hanya
+ * mencetak "Please install it with: snap install chromium" lalu
+ * keluar 1 karena snap chromium tidak terpasang. Stub seperti itu
+ * lolos cek executable biasa, sehingga findBrowser berhenti
+ * padanya dan screenshot selalu gagal "browser keluar tanpa
+ * menghasilkan gambar" — padahal Chromium asli bisa saja ada
+ * lebih jauh di PATH (mis. launcher Termux di prefix). Bila snap
+ * chromium benar-benar ada, stub itu launcher yang sah (exec ke
+ * /snap/bin/chromium) dan tidak ditandai.
+ */
+export function isDeadSnapStub(p: string, snapPath = "/snap/bin/chromium"): boolean {
+  try {
+    const fd = fs.openSync(p, "r")
+    const buf = Buffer.alloc(8192)
+    const n = fs.readSync(fd, buf, 0, buf.length, 0)
+    fs.closeSync(fd)
+    if (!buf.subarray(0, n).toString("utf8").includes("snap install chromium")) return false
+    return !isExecutable(snapPath)
+  } catch {
+    return false
+  }
+}
+
+function isUsableBrowser(p: string): boolean {
+  return isExecutable(p) && !isDeadSnapStub(p)
+}
+
 /** Cari biner browser: opsi plugin → env → PATH → path absolut umum. */
 export function findBrowser(explicit?: string): string | undefined {
   const candidates: string[] = []
@@ -119,36 +150,37 @@ export function findBrowser(explicit?: string): string | undefined {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
   for (const c of candidates) {
     if (c.includes("/") || c.includes(path.sep)) {
-      if (isExecutable(c)) return c
+      if (isUsableBrowser(c)) return c
     } else {
       // nama telanjang: cari di PATH dan kembalikan path absolutnya,
-      // supaya spawn tidak menebak-nebak dan tidak salah ambil file di CWD
-      const found = findExecutable(c)
-      if (found) return found
+      // supaya spawn tidak menebak-nebak dan tidak salah ambil file di CWD.
+      // Sisiri semua direktori: hit pertama bisa stub mati yang harus dilewati.
+      for (const dir of dirs) {
+        const p = path.join(dir, c)
+        if (isUsableBrowser(p)) return p
+      }
     }
   }
   for (const name of BROWSER_NAMES) {
     for (const dir of dirs) {
       const p = path.join(dir, name)
-      if (isExecutable(p)) return p
+      if (isUsableBrowser(p)) return p
     }
   }
   for (const p of BROWSER_ABSPATHS) {
-    if (isExecutable(p)) return p
+    if (isUsableBrowser(p)) return p
   }
   return undefined
 }
 
 /**
- * Ambil screenshot via Chrome/Chromium headless (`--screenshot`).
- * Tanpa dependensi npm/browser download — cukup browser terinstall di mesin.
+ * Ambil screenshot. Urutan jalur (semua studio bertemu di sini):
+ * vpanda-helper backend chromium (bila helper + biner Chromium
+ * ada) → CLI Chromium langsung (`--screenshot`) → vpanda-helper
+ * backend lightpanda sebagai jalan terakhir di medan mini.
+ * Tanpa dependensi npm/browser download.
  */
-export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResult> {
-  const browser = findBrowser(opts.browserPath)
-  if (!browser) {
-    return Promise.resolve({ ok: false, error: BROWSER_NOT_FOUND_ERROR })
-  }
-
+export async function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResult> {
   try {
     fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
     // hapus hasil lama: PNG basi tidak boleh dilaporkan sebagai screenshot baru
@@ -156,9 +188,56 @@ export function takeScreenshot(opts: ScreenshotOptions): Promise<ScreenshotResul
       fs.unlinkSync(opts.outFile)
     } catch {}
   } catch (err) {
-    return Promise.resolve({ ok: false, error: `tidak bisa menyiapkan folder screenshot: ${(err as Error).message}` })
+    return { ok: false, error: `tidak bisa menyiapkan folder screenshot: ${(err as Error).message}` }
   }
 
+  const errors: string[] = []
+  const helperPath = findVpandaHelper(opts.helperPath)
+  const chromiumPath = findBrowser(opts.browserPath)
+
+  if (helperPath && chromiumPath) {
+    const r = await screenshotViaVpanda({
+      url: opts.url,
+      outFile: opts.outFile,
+      width: opts.width,
+      height: opts.height,
+      colorScheme: opts.colorScheme,
+      timeoutMs: opts.timeoutMs,
+      helperPath,
+      engineBinary: chromiumPath,
+      backend: "chromium",
+      signal: opts.signal,
+    })
+    if (r.ok) return r
+    errors.push(`vpanda chromium: ${r.error}`)
+  }
+
+  if (chromiumPath) {
+    const r = await takeScreenshotDirect(chromiumPath, opts)
+    if (r.ok) return r
+    errors.push(`chromium CLI: ${r.error}`)
+  }
+
+  if (helperPath) {
+    const r = await screenshotViaVpanda({
+      url: opts.url,
+      outFile: opts.outFile,
+      width: opts.width,
+      height: opts.height,
+      colorScheme: opts.colorScheme,
+      timeoutMs: opts.timeoutMs,
+      helperPath,
+      backend: "lightpanda",
+      signal: opts.signal,
+    })
+    if (r.ok) return r
+    errors.push(`vpanda lightpanda: ${r.error}`)
+  }
+
+  return { ok: false, error: errors.length ? errors.join("; ") : BROWSER_NOT_FOUND_ERROR }
+}
+
+function takeScreenshotDirect(browser: string, opts: ScreenshotOptions): Promise<ScreenshotResult> {
   const args = buildScreenshotArgs(opts)
 
   return new Promise((resolve) => {

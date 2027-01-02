@@ -20,9 +20,9 @@ import { killProcessGroup } from "./process.ts"
 // Success: {"id":N,"ok":true,"result":...}; gagal: {"id":N,"ok":false,
 // "error":"..."}. Helper dipakai kondisional: hanya bila binernya
 // ditemukan; gagal di tengah jalan dilaporkan sebagai error
-// terstruktur agar pemanggil bisa fallback ke jalur CDP TS lama
-// (runInLightpanda di cdp.ts) — perilaku lama tidak berubah bila
-// helper absen/rusak.
+// terstruktur agar pemanggil bisa fallback ke jalur lama
+// (runInLightpanda di cdp.ts / CLI screenshot langsung) — perilaku
+// lama tidak berubah bila helper absen/rusak.
 
 export const VPANDA_HELPER_NOT_FOUND_ERROR =
   "vpanda-helper tidak ditemukan (cari di PATH/~/.local/bin). Install helper v-panda, atau set opsi vpandaHelperPath / env BUILDER_VPANDA_HELPER"
@@ -82,6 +82,23 @@ export interface VpandaFetchOptions {
   waitForFunction?: string
 }
 
+export interface VpandaScreenshotOptions {
+  url: string
+  outFile: string
+  width: number
+  height: number
+  colorScheme?: string
+  timeoutMs: number
+  helperPath: string
+  engineBinary?: string
+  backend?: "lightpanda" | "chromium"
+  signal?: AbortSignal
+}
+
+export type VpandaScreenshotResult =
+  | { ok: true; file: string }
+  | { ok: false; error: string }
+
 interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (err: Error) => void
@@ -96,135 +113,201 @@ function asString(v: unknown): string {
 }
 
 /**
+ * Satu sesi vpanda-helper: spawn, demux respons berdasarkan id,
+ * timeout total, abort, dan shutdown deterministik (op close
+ * best-effort, lalu stdin ditutup dan grup proses dibunuh bila
+ * masih hidup). Dipakai bersama jalur fetch dan screenshot.
+ */
+class VpandaSession {
+  private readonly child: ChildProcess
+  private readonly timeoutMs: number
+  private readonly signal?: AbortSignal
+  private readonly deadline: number
+  private readonly pending = new Map<number, PendingRequest>()
+  private nextId = 0
+  private buffer = ""
+  private readonly decoder = new StringDecoder("utf8")
+  private readonly stderrDecoder = new StringDecoder("utf8")
+  private stderrTail = ""
+  private readonly onAbort = () => {
+    for (const [, p] of this.pending) p.reject(new Error("vpanda: dibatalkan pemanggil"))
+    this.pending.clear()
+  }
+
+  constructor(child: ChildProcess, timeoutMs: number, signal?: AbortSignal) {
+    this.child = child
+    this.timeoutMs = timeoutMs
+    this.signal = signal
+    this.deadline = Date.now() + Math.max(1, Math.round(timeoutMs) || 30000)
+    child.on("error", (err) => {
+      for (const [, p] of this.pending) p.reject(err)
+      this.pending.clear()
+    })
+    child.stdout?.on("data", (chunk: Buffer) => this.onStdout(chunk))
+    child.stderr?.on("data", (chunk: Buffer) => {
+      this.stderrTail = (this.stderrTail + this.stderrDecoder.write(chunk)).slice(-4000)
+    })
+    signal?.addEventListener("abort", this.onAbort, { once: true })
+  }
+
+  private onStdout(chunk: Buffer): void {
+    this.buffer += this.decoder.write(chunk)
+    let idx: number
+    while ((idx = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, idx).trim()
+      this.buffer = this.buffer.slice(idx + 1)
+      if (!line) continue
+      let msg: unknown
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const rec = asRecord(msg)
+      const id = typeof rec.id === "number" ? rec.id : -1
+      const p = this.pending.get(id)
+      if (!p) continue
+      this.pending.delete(id)
+      if (rec.ok === true) {
+        p.resolve(rec.result)
+      } else {
+        p.reject(new Error(typeof rec.error === "string" && rec.error ? rec.error : "vpanda-helper menolak request"))
+      }
+    }
+  }
+
+  remaining(): number {
+    return this.deadline - Date.now()
+  }
+
+  withStderr(msg: string): string {
+    return this.stderrTail.trim() ? `${msg} [vpanda-helper stderr: ${this.stderrTail.trim().slice(-500)}]` : msg
+  }
+
+  async request(payload: Record<string, unknown>): Promise<unknown> {
+    if (this.signal?.aborted) throw new Error("vpanda: dibatalkan sebelum mulai")
+    if (this.remaining() <= 0) throw new Error(`timeout ${Math.round(this.timeoutMs)}ms di vpanda-helper sebelum op ${String(payload.op)}`)
+    const id = ++this.nextId
+    const result = new Promise<unknown>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+    })
+    const timer = setTimeout(() => {
+      const p = this.pending.get(id)
+      if (p) {
+        this.pending.delete(id)
+        p.reject(new Error(`timeout menunggu respons vpanda-helper op ${String(payload.op)}`))
+      }
+    }, Math.max(1, this.remaining()))
+    try {
+      this.child.stdin?.write(`${JSON.stringify({ id, ...payload })}\n`)
+      return await result
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async launchPage(backend: "lightpanda" | "chromium", engineBinary?: string): Promise<number> {
+    const launchPayload: Record<string, unknown> = { op: "launch", backend }
+    if (engineBinary) launchPayload.binary = engineBinary
+    await this.request(launchPayload)
+    const pageRec = asRecord(await this.request({ op: "new_page" }))
+    const page = typeof pageRec.page === "number" ? pageRec.page : 0
+    if (!page) throw new Error("vpanda-helper tidak mengembalikan id page dari new_page")
+    return page
+  }
+
+  async close(): Promise<void> {
+    this.signal?.removeEventListener("abort", this.onAbort)
+    try {
+      this.child.stdin?.end()
+    } catch {}
+    const exited = await Promise.race([
+      new Promise<boolean>((resolve) => this.child.once("exit", () => resolve(true))),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+    ])
+    if (!exited) killProcessGroup(this.child, true)
+  }
+}
+
+function openSession(helperPath: string, timeoutMs: number, signal?: AbortSignal): VpandaSession {
+  return new VpandaSession(spawn(helperPath, [], { stdio: ["pipe", "pipe", "pipe"] }), timeoutMs, signal)
+}
+
+/**
  * Render satu URL lewat vpanda-helper: launch → new_page → goto →
  * (wait_for_function) → evaluate_any(expression) → close. Helper
- * selalu dimatikan (op close, lalu kill grup bila masih hidup)
- * pada semua jalur keluar. Timeout total ditegakkan di sisi TS:
- * helper yang menggantung dibunuh dan dilaporkan sebagai error,
- * tidak pernah menyeret webfetch tanpa batas.
+ * selalu dimatikan pada semua jalur keluar. Timeout total
+ * ditegakkan di sisi TS: helper yang menggantung dibunuh dan
+ * dilaporkan sebagai error, tidak pernah menyeret pemanggil
+ * tanpa batas.
  */
 export async function fetchViaVpanda(opts: VpandaFetchOptions): Promise<VpandaFetchResult> {
-  const deadline = Date.now() + Math.max(1, Math.round(opts.timeoutMs) || 30000)
-  const remaining = () => deadline - Date.now()
-  let child: ChildProcess | undefined
-  let stderrTail = ""
-  const pending = new Map<number, PendingRequest>()
-  let nextId = 0
-  let buffer = ""
-  const decoder = new StringDecoder("utf8")
-  const stderrDecoder = new StringDecoder("utf8")
-
-  const fail = (msg: string): VpandaFetchResult => ({
-    ok: false,
-    error: stderrTail.trim() ? `${msg} [vpanda-helper stderr: ${stderrTail.trim().slice(-500)}]` : msg,
-  })
-
+  const session = openSession(opts.helperPath, opts.timeoutMs, opts.signal)
   try {
-    if (opts.signal?.aborted) return fail("vpanda: dibatalkan sebelum mulai")
-    child = spawn(opts.helperPath, [], { stdio: ["pipe", "pipe", "pipe"] })
-    const proc = child
-    proc.on("error", (err) => {
-      for (const [, p] of pending) p.reject(err)
-      pending.clear()
+    const page = await session.launchPage(opts.backend ?? "lightpanda", opts.engineBinary)
+    await session.request({
+      op: "goto",
+      page,
+      url: opts.url,
+      timeout_ms: Math.max(1, session.remaining()),
+      wait_until: "load",
     })
-    proc.stdout?.on("data", (chunk: Buffer) => {
-      buffer += decoder.write(chunk)
-      let idx: number
-      while ((idx = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, idx).trim()
-        buffer = buffer.slice(idx + 1)
-        if (!line) continue
-        let msg: unknown
-        try {
-          msg = JSON.parse(line)
-        } catch {
-          continue
-        }
-        const rec = asRecord(msg)
-        const id = typeof rec.id === "number" ? rec.id : -1
-        const p = pending.get(id)
-        if (!p) continue
-        pending.delete(id)
-        if (rec.ok === true) {
-          p.resolve(rec.result)
-        } else {
-          p.reject(new Error(typeof rec.error === "string" && rec.error ? rec.error : "vpanda-helper menolak request"))
-        }
-      }
-    })
-    proc.stderr?.on("data", (chunk: Buffer) => {
-      stderrTail = (stderrTail + stderrDecoder.write(chunk)).slice(-4000)
-    })
-
-    const request = async (payload: Record<string, unknown>): Promise<unknown> => {
-      if (remaining() <= 0) throw new Error(`timeout ${Math.round(opts.timeoutMs)}ms di vpanda-helper sebelum op ${String(payload.op)}`)
-      const id = ++nextId
-      const result = new Promise<unknown>((resolve, reject) => {
-        pending.set(id, { resolve, reject })
-      })
-      const timer = setTimeout(() => {
-        const p = pending.get(id)
-        if (p) {
-          pending.delete(id)
-          p.reject(new Error(`timeout menunggu respons vpanda-helper op ${String(payload.op)}`))
-        }
-      }, Math.max(1, remaining()))
-      try {
-        proc.stdin?.write(`${JSON.stringify({ id, ...payload })}\n`)
-        return await result
-      } finally {
-        clearTimeout(timer)
-      }
+    if (opts.waitForFunction) {
+      await session.request({ op: "wait_for_function", page, expr: opts.waitForFunction })
     }
-
-    const onAbort = () => {
-      for (const [, p] of pending) p.reject(new Error("vpanda: dibatalkan pemanggil"))
-      pending.clear()
-    }
-    opts.signal?.addEventListener("abort", onAbort, { once: true })
-    try {
-      const launchPayload: Record<string, unknown> = { op: "launch", backend: opts.backend ?? "lightpanda" }
-      if (opts.engineBinary) launchPayload.binary = opts.engineBinary
-      await request(launchPayload)
-      const pageRec = asRecord(await request({ op: "new_page" }))
-      const page = typeof pageRec.page === "number" ? pageRec.page : 0
-      if (!page) throw new Error("vpanda-helper tidak mengembalikan id page dari new_page")
-      await request({
-        op: "goto",
-        page,
-        url: opts.url,
-        timeout_ms: Math.max(1, remaining()),
-        wait_until: "load",
-      })
-      if (opts.waitForFunction) {
-        await request({ op: "wait_for_function", page, expr: opts.waitForFunction })
-      }
-      const value = asRecord(await request({ op: "evaluate_any", page, expr: opts.expression }))
-      await request({ op: "close" }).catch(() => undefined)
-      return {
-        ok: true,
-        value: {
-          title: asString(value.title),
-          url: asString(value.url),
-          html: asString(value.html),
-          text: asString(value.text),
-        },
-      }
-    } finally {
-      opts.signal?.removeEventListener("abort", onAbort)
+    const value = asRecord(await session.request({ op: "evaluate_any", page, expr: opts.expression }))
+    await session.request({ op: "close" }).catch(() => undefined)
+    return {
+      ok: true,
+      value: {
+        title: asString(value.title),
+        url: asString(value.url),
+        html: asString(value.html),
+        text: asString(value.text),
+      },
     }
   } catch (err) {
-    return fail(`vpanda gagal: ${err instanceof Error ? err.message : String(err)}`)
+    return { ok: false, error: session.withStderr(`vpanda gagal: ${err instanceof Error ? err.message : String(err)}`) }
   } finally {
-    if (child) {
-      try {
-        child.stdin?.end()
-      } catch {}
-      const exited = await Promise.race([
-        new Promise<boolean>((resolve) => child!.once("exit", () => resolve(true))),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
-      ])
-      if (!exited) killProcessGroup(child, true)
+    await session.close()
+  }
+}
+
+/**
+ * Screenshot satu URL lewat vpanda-helper: launch → new_page →
+ * emulate viewport/skema warna best-effort → goto → screenshot →
+ * close. Keberhasilan wajib dibuktikan file hasil tidak kosong —
+ * respons op sukses tanpa file tetap dilaporkan gagal.
+ */
+export async function screenshotViaVpanda(opts: VpandaScreenshotOptions): Promise<VpandaScreenshotResult> {
+  const session = openSession(opts.helperPath, opts.timeoutMs, opts.signal)
+  try {
+    fs.mkdirSync(path.dirname(opts.outFile), { recursive: true })
+    const page = await session.launchPage(opts.backend ?? "lightpanda", opts.engineBinary)
+    await session
+      .request({ op: "emulate_viewport", page, width: opts.width, height: opts.height, device_scale_factor: 1, mobile: false })
+      .catch(() => undefined)
+    if (opts.colorScheme === "light" || opts.colorScheme === "dark") {
+      await session.request({ op: "emulate_color_scheme", page, scheme: opts.colorScheme }).catch(() => undefined)
     }
+    await session.request({
+      op: "goto",
+      page,
+      url: opts.url,
+      timeout_ms: Math.max(1, session.remaining()),
+      wait_until: "load",
+    })
+    await session.request({ op: "screenshot", page, path: opts.outFile, format: "png", full_page: false })
+    await session.request({ op: "close" }).catch(() => undefined)
+    let size = 0
+    try {
+      size = fs.statSync(opts.outFile).size
+    } catch {}
+    if (!size) throw new Error("vpanda screenshot tidak menghasilkan file")
+    return { ok: true, file: opts.outFile }
+  } catch (err) {
+    return { ok: false, error: session.withStderr(`vpanda screenshot gagal: ${err instanceof Error ? err.message : String(err)}`) }
+  } finally {
+    await session.close()
   }
 }

@@ -541,6 +541,7 @@ function buildTools(state: State) {
       height,
       timeoutMs: options.screenshotTimeoutMs,
       browserPath: options.browserPath,
+      helperPath: options.vpandaHelperPath,
       colorScheme: state.theme,
       signal: ctx?.signal,
     })
@@ -1741,6 +1742,7 @@ function buildTools(state: State) {
         height: opts.height,
         timeoutMs: options.screenshotTimeoutMs,
         browserPath: options.browserPath,
+        helperPath: options.vpandaHelperPath,
         signal: opts.signal,
       })
       return shot.ok ? { ok: true } : { ok: false, error: shot.error ?? "screenshot gagal" }

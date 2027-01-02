@@ -1155,3 +1155,32 @@ lokal dengan tmux sungguhan.
 - Suite cepat lokal: tests 117, suites 22, pass 116, fail 1
   (duration_ms 26855.948739); typecheck bersih. Satu fail sama
   (stub snap `chromium` lokal, pre-existing).
+
+## v0.37.4 — screenshot studio via vpanda-helper + deteksi stub snap chromium
+
+- Bug: `builder_tui_screenshot`/`tui_studio` gagal capture PNG
+  ("browser keluar tanpa menghasilkan gambar — snap install
+  chromium") karena `findBrowser` berhenti pada stub transisi
+  Ubuntu `/usr/bin/chromium-browser` (script yang keluar 1 bila
+  snap chromium absen) yang mendahului launcher Chromium asli
+  Termux di PATH. Fix di `findBrowser`: kandidat yang terbaca
+  sebagai stub snap mati (`isDeadSnapStub`: teks "snap install
+  chromium" tanpa `/snap/bin/chromium`) dilewati; bila snap
+  benar-benar ada stub adalah launcher sah dan tetap dipakai.
+  Jalur nama telanjang kini menyisir semua direktori PATH.
+- Semua studio screenshot kini lewat `takeScreenshot` yang sama:
+  vpanda-helper backend chromium lebih dulu (bila helper + biner
+  Chromium ada), lalu CLI Chromium langsung, terakhir
+  vpanda-helper backend lightpanda (`screenshotViaVpanda` di
+  `src/vpanda.ts`, sesi helper dipakai bersama jalur webfetch).
+  Audit CDP (`runInBrowser`: audit runtime/rendered) tetap jalur
+  TS dan ikut terpulihkan oleh fix stub di titik yang sama.
+- Test baru (3, cepat): deteksi stub (snap absen/ada/script
+  biasa), `findBrowser` tidak pernah mengembalikan stub mati,
+  `screenshotViaVpanda` + routing `takeScreenshot` via helper
+  palsu. Terverifikasi live: PNG 9.100 byte dari halaman lokal
+  via helper asli + Chromium Termux; tes `runtime end-to-end`
+  yang sebelumnya gagal lokal kini lulus.
+- Suite cepat lokal: tests 120, suites 22, pass 120, fail 0
+  (duration_ms 61474.75831); typecheck bersih. Suite slow kini
+  51 test, penuh via CI.

@@ -24,9 +24,9 @@ import { cleanProject } from "../src/clean.ts"
 import { parseErrors, ErrorStore } from "../src/errors.ts"
 import { resolveInsideProject } from "../src/paths.ts"
 import { checkSyntax } from "../src/syntax.ts"
-import { buildScreenshotArgs, clampScreenshotSize, findBrowser, takeScreenshot } from "../src/screenshot.ts"
+import { buildScreenshotArgs, clampScreenshotSize, findBrowser, isDeadSnapStub, takeScreenshot } from "../src/screenshot.ts"
 import { buildLightpandaServeArgs, findLightpanda } from "../src/lightpanda.ts"
-import { fetchViaVpanda, findVpandaHelper } from "../src/vpanda.ts"
+import { fetchViaVpanda, findVpandaHelper, screenshotViaVpanda } from "../src/vpanda.ts"
 import { CdpClient } from "../src/cdp.ts"
 import { ansiColorStats, auditTuiText, auditTuiTheme, buildMouseSequences, captureTuiSession, contrastRatioHex, detectTuiPreset, displayWidth, gradientGoSnippet, gradientText, renderTuiHtml, scanTuiSourceSlop, sendTuiKeys, stripAnsi, TUI_KEY_DEFAULT_DELAY_MS, tuiSlopMetrics } from "../src/tui.ts"
 
@@ -748,6 +748,33 @@ describe("builder_screenshot", () => {
     assert.ok(found === undefined || typeof found === "string")
   })
 
+  test("isDeadSnapStub: stub snap tanpa snap terpasang ditandai, launcher asli tidak", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-stub-"))
+    const stub = path.join(dir, "chromium-browser")
+    fs.writeFileSync(stub, "#!/bin/sh\necho 'Please install it with:' >&2\necho 'snap install chromium' >&2\nexit 1\n")
+    fs.chmodSync(stub, 0o755)
+    const missingSnap = path.join(dir, "no-snap-here")
+    assert.equal(isDeadSnapStub(stub, missingSnap), true)
+    // Snap ada -> stub adalah launcher sah yang exec ke snap binary.
+    const fakeSnap = path.join(dir, "chromium")
+    fs.writeFileSync(fakeSnap, "#!/bin/sh\nexit 0\n")
+    fs.chmodSync(fakeSnap, 0o755)
+    assert.equal(isDeadSnapStub(stub, fakeSnap), false)
+    // Script biasa tanpa teks snap bukan stub.
+    const ordinary = path.join(dir, "launcher")
+    fs.writeFileSync(ordinary, "#!/bin/sh\nexec real-chrome \"$@\"\n")
+    assert.equal(isDeadSnapStub(ordinary, missingSnap), false)
+  })
+
+  test("findBrowser melewati stub snap mati dan tidak pernah mengembalikannya", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-stub-"))
+    const stub = path.join(dir, "chromium-browser")
+    fs.writeFileSync(stub, "#!/bin/sh\necho 'snap install chromium' >&2\nexit 1\n")
+    fs.chmodSync(stub, 0o755)
+    if (!isDeadSnapStub(stub)) return // snap chromium terpasang di mesin ini: stub sah
+    assert.notEqual(findBrowser(stub), stub)
+  })
+
   test("findLightpanda mengembalikan string path atau undefined, tidak pernah throw", () => {
     const found = findLightpanda("/tidak/ada/lightpanda-builder-test")
     assert.ok(found === undefined || typeof found === "string")
@@ -778,6 +805,7 @@ describe("builder_screenshot", () => {
       "    else if (req.op === 'new_page') send(true, { page: 1 });",
       "    else if (req.op === 'goto') send(true, { url: pageUrl });",
       "    else if (req.op === 'evaluate_any') send(true, { title: 'Asli', url: pageUrl, html: '<html><body>Konten Asli</body></html>', text: 'Konten Asli' });",
+      "    else if (req.op === 'screenshot') { fs.writeFileSync(req.path, Buffer.from([137, 80, 78, 71])); send(true, { bytes: 4 }); }",
       "    else if (req.op === 'close') { send(true, null); process.exit(0); }",
       "    else send(true, null);",
       "  }",
@@ -861,6 +889,34 @@ describe("builder_screenshot", () => {
     assert.equal(logged.op, "launch")
     assert.equal(logged.backend, "chromium")
     assert.equal(logged.binary, "/bin/chromium-contoh")
+  })
+
+  test("screenshotViaVpanda + routing takeScreenshot: file PNG ditulis helper palsu", async () => {
+    const helper = writeFakeVpandaHelper("ok")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vpanda-shot-"))
+    const outFile = path.join(dir, "shot.png")
+    const direct = await screenshotViaVpanda({
+      url: "https://contoh.test/halaman",
+      outFile,
+      width: 800,
+      height: 600,
+      timeoutMs: 15000,
+      helperPath: helper,
+    })
+    assert.equal(direct.ok, true, JSON.stringify(direct))
+    assert.ok(fs.statSync(outFile).size > 0)
+
+    const routedOut = path.join(dir, "routed.png")
+    const routed = await takeScreenshot({
+      url: "https://contoh.test/halaman",
+      outFile: routedOut,
+      width: 800,
+      height: 600,
+      timeoutMs: 15000,
+      helperPath: helper,
+    })
+    assert.equal(routed.ok, true, JSON.stringify(routed))
+    assert.ok(fs.statSync(routedOut).size > 0)
   })
 
   test("argumen serve Lightpanda mengikat loopback di port yang diminta", () => {
